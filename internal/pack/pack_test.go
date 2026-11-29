@@ -23,8 +23,7 @@ func requireUPX(t *testing.T) {
 	}
 }
 
-// buildELF compiles a real Linux executable to pack. A synthetic ELF is not
-// enough: the packer validates the program headers and refuses a stub.
+// buildELF compiles a real Linux executable to pack.
 func buildELF(t *testing.T) string {
 	t.Helper()
 	return elffixture.Build(t, "packed-fixture")
