@@ -11,6 +11,7 @@ import (
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wow-look-at-my/buildhost/internal/elffixture"
 	"github.com/wow-look-at-my/go-containers/set"
 )
 
@@ -22,12 +23,14 @@ func TestAvailable(t *testing.T) {
 
 func TestAvailable_NoExternalTools(t *testing.T) {
 	t.Serial()
+	// The fixture needs a go command, so it is built before PATH is emptied.
+	fixture := buildELFFixture(t)
 	t.Setenv("PATH", t.TempDir())
 	assert.True(t, Available())
 
 	dir := t.TempDir()
 	input := filepath.Join(dir, "bin")
-	require.NoError(t, os.WriteFile(input, buildELFFixture(t), 0o755))
+	require.NoError(t, os.WriteFile(input, fixture, 0o755))
 
 	res, err := Strip(input)
 	require.NoError(t, err)
@@ -90,17 +93,7 @@ func TestStrip_NonELFFile(t *testing.T) {
 // this package must refuse. A hand-written MZ header is not enough -- BFD
 func buildPEFixture(t *testing.T) []byte {
 	t.Helper()
-	dir := t.TempDir()
-	src := filepath.Join(dir, "main.go")
-	require.NoError(t, os.WriteFile(src, []byte("package main\nfunc main() {}\n"), 0o644))
-
-	out := filepath.Join(dir, "fixture.exe")
-	cmd := exec.Command("go", "build", "-o", out, src)
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=windows", "GOARCH=amd64")
-	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Skipf("cannot build a PE fixture (no go toolchain?): %s: %s", err, b)
-	}
-	data, err := os.ReadFile(out)
+	data, err := os.ReadFile(elffixture.BuildWindows(t, "pe-fixture"))
 	require.NoError(t, err)
 	return data
 }
@@ -127,20 +120,7 @@ func TestStripBytes_NonELF(t *testing.T) {
 
 func TestStripBytes_RealBinary(t *testing.T) {
 	t.Serial()
-	dir := t.TempDir()
-	src := filepath.Join(dir, "main.go")
-	require.NoError(t, os.WriteFile(src, []byte("package main\nfunc main() {}\n"), 0o644))
-
-	bin := filepath.Join(dir, "testbin")
-	cmd := exec.Command("go", "build", "-o", bin, src)
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Skipf("failed to build test binary: %s: %s", err, out)
-	}
-
-	data, err := os.ReadFile(bin)
-	require.NoError(t, err)
+	data := buildELFFixture(t)
 
 	result, err := StripBytes(data)
 	require.NoError(t, err)
@@ -150,18 +130,9 @@ func TestStripBytes_RealBinary(t *testing.T) {
 
 func TestStrip_RealELFBinary(t *testing.T) {
 	t.Serial()
-	// Build a tiny Go program to get a real ELF binary.
 	dir := t.TempDir()
-	src := filepath.Join(dir, "main.go")
-	require.NoError(t, os.WriteFile(src, []byte("package main\nfunc main() {}\n"), 0o644))
-
 	outputBin := filepath.Join(dir, "testbin")
-	cmd := exec.Command("go", "build", "-o", outputBin, src)
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Skipf("failed to build test binary (may not have go in PATH): %s: %s", err, out)
-	}
+	require.NoError(t, os.WriteFile(outputBin, buildELFFixture(t), 0o755))
 
 	result, err := Strip(outputBin)
 	require.NoError(t, err)
@@ -188,23 +159,7 @@ func TestStrip_RealELFBinary(t *testing.T) {
 // both inspect and EXECUTE the stripped result.
 func buildELFFixture(t *testing.T) []byte {
 	t.Helper()
-	dir := t.TempDir()
-	src := filepath.Join(dir, "main.go")
-	require.NoError(t, os.WriteFile(src,
-		[]byte("package main\nimport \"fmt\"\nfunc main() { fmt.Println(\"strip-fixture-ok\") }\n"), 0o644))
-
-	out := filepath.Join(dir, "fixture")
-	cmd := exec.Command("go", "build", "-o", out, src)
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Skipf("cannot build an ELF fixture (no go toolchain?): %s: %s", err, b)
-	}
-	data, err := os.ReadFile(out)
-	require.NoError(t, err)
-	if len(data) < 4 || string(data[:4]) != "\x7fELF" {
-		t.Skipf("host toolchain does not produce ELF binaries")
-	}
-	return data
+	return elffixture.Bytes(t, "strip-fixture-ok")
 }
 
 // The acceptance test for the whole package: a stripped binary must still RUN.

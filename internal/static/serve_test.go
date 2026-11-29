@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -22,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/wow-look-at-my/buildhost/internal/auth"
 	"github.com/wow-look-at-my/buildhost/internal/db"
+	"github.com/wow-look-at-my/buildhost/internal/elffixture"
 	"github.com/wow-look-at-my/buildhost/internal/storage"
 )
 
@@ -438,17 +438,7 @@ func TestServe_NonELFBinary_ServedVerbatimAndStable(t *testing.T) {
 // APE artifact -- the shape strip/objcopy accept and rewrite.
 func buildPEArtifact(t *testing.T) []byte {
 	t.Helper()
-	dir := t.TempDir()
-	src := filepath.Join(dir, "main.go")
-	require.NoError(t, os.WriteFile(src, []byte("package main\nfunc main() {}\n"), 0o644))
-
-	out := filepath.Join(dir, "fixture.exe")
-	cmd := exec.Command("go", "build", "-o", out, src)
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=windows", "GOARCH=amd64")
-	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Skipf("cannot build a PE fixture (no go toolchain?): %s: %s", err, b)
-	}
-	data, err := os.ReadFile(out)
+	data, err := os.ReadFile(elffixture.BuildWindows(t, "pe-artifact"))
 	require.NoError(t, err)
 	return data
 }
