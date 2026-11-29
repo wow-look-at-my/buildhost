@@ -73,6 +73,18 @@ var Settings = []Setting{
 	{Name: "BUILDHOST_CACHE_MIN_FREE_PERCENT", Group: "Janitors", Kind: KindPercent, Default: "15", Description: "Below this free disk share, the least recently used cache entries go."},
 	{Name: "BUILDHOST_MIRROR_KEEP", Group: "Janitors", Kind: KindDuration, Default: "168h", Description: "How long a mirrored blob nothing reads is kept."},
 	{Name: "BUILDHOST_MIRROR_MIN_FREE_PERCENT", Group: "Janitors", Kind: KindPercent, Default: "15", Description: "Below this free disk share, the least recently read mirror blobs go."},
+	{Name: "BUILDHOST_TEMP_STALE_AGE", Group: "Janitors", Kind: KindDuration, Default: "1h", Description: "How old an orphaned scratch file or cache entry must be before the janitor reclaims it. Upload spools are never touched."},
+
+	{Name: "BUILDHOST_RECOMPRESS_CACHE_SIZE", Group: "Downloads", Kind: KindBytes, Default: "512M", Description: "Size bound of the compressed-response cache."},
+	{Name: "BUILDHOST_RECOMPRESS_CACHE_ENTRIES", Group: "Downloads", Kind: KindInt, Default: "512", Description: "Entry-count bound of the compressed-response cache."},
+	{Name: "BUILDHOST_RECOMPRESS_CACHE_KEEP", Group: "Downloads", Kind: KindDuration, Default: "168h", Description: "How long a cached packed binary or compressed response lives."},
+	{Name: "BUILDHOST_RECOMPRESS_PER_IP", Group: "Downloads", Kind: KindInt, Default: "20", Description: "Packs and recompressions one client IP may start per window. 0 turns both off."},
+	{Name: "BUILDHOST_RECOMPRESS_WINDOW", Group: "Downloads", Kind: KindDuration, Default: "1m", Description: "Length of that per-IP window."},
+	{Name: "BUILDHOST_RECOMPRESS_LOAD_CEILING", Group: "Downloads", Kind: KindString, Default: "1", Description: "One-minute load average per CPU at which the allowance reaches zero. 0 ignores host load."},
+	{Name: "BUILDHOST_PACK_WAIT", Group: "Downloads", Kind: KindDuration, Default: "30s", Description: "How long a download waits for the packer. After that the stripped binary is served, uncached, and the pack goes on."},
+	{Name: "BUILDHOST_PACK_TIMEOUT", Group: "Downloads", Kind: KindDuration, Default: "10m", Description: "How long one pack may run before the server stops it."},
+	{Name: "BUILDHOST_PACK_CONCURRENCY", Group: "Downloads", Kind: KindInt, Default: "2", Description: "Packs that run at the same time. 0 turns packing off."},
+	{Name: "BUILDHOST_TRUSTED_PROXY_HOPS", Group: "Downloads", Kind: KindInt, Default: "2", Description: "Proxies in front of the server that append to X-Forwarded-For. The client address is that many entries from the right."},
 
 	{Name: "BUILDHOST_RETENTION_INTERVAL", Group: "Retention", Kind: KindDuration, Default: "0s", Description: "How often the retention sweeper runs. 0 disables it."},
 	{Name: "BUILDHOST_RETENTION_ENFORCE", Group: "Retention", Kind: KindBool, Default: "false", Description: "Delete what retention evicts. False only reports."},
@@ -89,6 +101,8 @@ var Settings = []Setting{
 	{Name: "BUILDHOST_LISTEN_ADDR", Group: "Server", Kind: KindString, Default: ":8080", EnvOnly: true, Description: "Main server address. The deployment's port wiring depends on it."},
 	{Name: "BUILDHOST_ADMIN_LISTEN_ADDR", Group: "Server", Kind: KindString, Default: ":9090", EnvOnly: true, Description: "Admin dashboard address. Empty disables the dashboard."},
 	{Name: "BUILDHOST_DATA_DIR", Group: "Server", Kind: KindString, Default: "./data", EnvOnly: true, Description: "Blob store and temp directory."},
+	{Name: "BUILDHOST_TEMP_DIR", Group: "Server", Kind: KindString, EnvOnly: true, Description: "Scratch root for request-path temporary files. Empty means the buildhost directory under TMPDIR."},
+	{Name: "BUILDHOST_UPX", Group: "Server", Kind: KindString, EnvOnly: true, Description: "Path of the UPX packer. Empty means the copy the image ships, then upx on PATH."},
 	{Name: "BUILDHOST_DB_PATH", Group: "Server", Kind: KindString, Default: "./data/buildhost.db", EnvOnly: true, Description: "SQLite database. The stored settings live in it."},
 }
 

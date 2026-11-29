@@ -81,6 +81,17 @@ tests:
 		stdout:
 			- "177ELF"
 
+	# The image redistributes the UPX program, so its license texts go with it.
+	- desc: the image ships the packer with its license texts
+	  cmd: |
+		set -eu
+		. {shared.env}
+		docker run --rm --entrypoint /bin/sh "$IMAGE" -c \
+			'test -x /usr/local/lib/buildhost/upx && test -s /usr/local/share/licenses/upx/COPYING && test -s /usr/local/share/licenses/upx/LICENSE && echo upx-licensed'
+	  outputs:
+		stdout:
+			- "upx-licensed"
+
 	- desc: a container that recorded the absolute launcher path still starts the server
 	  cmd: |
 		set -eu
