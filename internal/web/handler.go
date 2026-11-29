@@ -15,6 +15,7 @@ import (
 
 	"github.com/wow-look-at-my/buildhost/internal/auth"
 	"github.com/wow-look-at-my/buildhost/internal/db"
+	"github.com/wow-look-at-my/buildhost/internal/repackage"
 )
 
 //go:embed static/style.css
@@ -111,7 +112,36 @@ func (h *Handler) Project(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	h.render(w, r, "project", buildProjectView(r, project, rels, sites, hasBinary, latestVersion))
+	formula := repackage.BrewFormulaName(project.Name)
+	if project.IsPrivate && hasBinary {
+		formula = h.tapFormulaName(r, project.Name)
+	}
+	h.render(w, r, "project", buildProjectView(r, project, rels, sites, hasBinary, latestVersion, formula))
+}
+
+// tapFormulaName is the name project installs under in the authenticated tap
+// of the viewer. The tap names a formula against every other formula in it,
+// so the name comes from the projects the viewer reads that have a release.
+// The folded name installs it too, through the tap's formula_renames.json.
+func (h *Handler) tapFormulaName(r *http.Request, project string) string {
+	rows, err := h.DB.ListProjectSummaries(r.Context())
+	if err != nil {
+		return repackage.BrewFormulaName(project)
+	}
+	var names []string
+	for _, p := range rows {
+		if p.ReleaseCount == 0 || !repackage.BrewEligibleProjectName(p.Name) {
+			continue
+		}
+		if p.Name != project && !auth.TokenCanReadProject(r.Context(), &db.Project{ID: p.ID, Name: p.Name, IsPrivate: p.IsPrivate}) {
+			continue
+		}
+		names = append(names, p.Name)
+	}
+	if name, ok := repackage.BrewTapFormulaNames(names)[project]; ok {
+		return name
+	}
+	return repackage.BrewFormulaName(project)
 }
 
 func (h *Handler) Release(w http.ResponseWriter, r *http.Request) {

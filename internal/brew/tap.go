@@ -19,7 +19,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/wow-look-at-my/go-containers/set"
 	mmap "github.com/wow-look-at-my/go-mmap"
 
 	"github.com/wow-look-at-my/buildhost/internal/auth"
@@ -251,38 +250,9 @@ func (h *Handler) renderFormula(r *http.Request, project db.Project, release db.
 	return io.ReadAll(out.Reader)
 }
 
-// tapFormulaNames maps each project with a formula to its tap formula name. The name is the project's folded name, except for the only formula under a root that
-// has no formula of its own. That formula takes the topmost such root's folded name. A repo whose one binary is not named after it publishes as
-// "<repo>/<binary>", and installs as "<repo>". A root name that another formula already folds to stays with that formula.
+// tapFormulaNames maps each project with a formula to its tap formula name (repackage.BrewTapFormulaNames).
 func tapFormulaNames(projects []string) map[string]string {
-	own := set.New[string]()
-	folded := set.New[string]()
-	nested := map[string]int{}
-	for _, p := range projects {
-		own.Add(p)
-		folded.Add(repackage.BrewFormulaName(p))
-		for i := 1; i < len(p); i++ {
-			if p[i] == '/' {
-				nested[p[:i]]++
-			}
-		}
-	}
-	names := make(map[string]string, len(projects))
-	for _, p := range projects {
-		names[p] = repackage.BrewFormulaName(p)
-		for i := 1; i < len(p); i++ {
-			if p[i] != '/' {
-				continue
-			}
-			root := p[:i]
-			if own.Contains(root) || nested[root] != 1 || folded.Contains(repackage.BrewFormulaName(root)) {
-				continue
-			}
-			names[p] = repackage.BrewFormulaName(root)
-			break
-		}
-	}
-	return names
+	return repackage.BrewTapFormulaNames(projects)
 }
 
 // tapHistoryFormula is one past release's formula, at the path the tap's
