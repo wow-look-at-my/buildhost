@@ -236,15 +236,14 @@ func TestRawPackingCanBeTurnedOff(t *testing.T) {
 // No more packs run at once than there are slots.
 func TestRawPacksAreBoundedBySlots(t *testing.T) {
 	t.Serial()
-	elf := buildELFFixture(t)
 	packer := &scriptedPacker{release: make(chan struct{})}
 	sh := newTestShaper(t)
 	sh.Pack = packer
 	sh.Limits = func() PackLimits { return PackLimits{Wait: 10 * time.Millisecond, Timeout: time.Minute, Slots: 1} }
 
-	// Artifacts with different bytes are packs.
+	// Each artifact has its own bytes, so each is its own pack.
 	for i := range 3 {
-		f := newRawFixture(t, append(bytes.Clone(elf), byte(i)))
+		f := newRawFixture(t, buildELFFixtureSaying(t, "slot-fixture-"+strconv.Itoa(i)))
 		requireStatus(t, f.get(t, sh, "", "", ""))
 	}
 	time.Sleep(100 * time.Millisecond)
