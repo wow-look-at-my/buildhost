@@ -95,7 +95,10 @@ func (g *Generator) generate(ctx context.Context, format Format, project db.Proj
 		Artifact:    artifact,
 		Reader:      reader,
 		Size:        size,
-		TmpDir:      g.tmpDir,
+		Reopen: func() (io.ReadCloser, int64, error) {
+			return OpenArtifactStream(ctx, g.store, artifact, g.tmpDir)
+		},
+		TmpDir: g.tmpDir,
 		BaseURL:     baseURL,
 		CacheSuffix: cacheSuffix,
 		DownloadURL: func(name, version string, os db.OS, arch db.Arch, format string) string {

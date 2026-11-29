@@ -30,7 +30,9 @@ type Input struct {
 	// Reader streams the artifact bytes (already stripped, when stripping ran).
 	Reader io.Reader
 	Size   int64
-	// TmpDir is scratch space for formats that must spool a member to learn its size
+	// Reopen opens the same stream again from its first byte.
+	Reopen func() (io.ReadCloser, int64, error)
+	// TmpDir is scratch space a format may use.
 	TmpDir      string
 	BaseURL     string
 	CacheSuffix string

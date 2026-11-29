@@ -11,7 +11,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"github.com/wow-look-at-my/buildhost/internal/db"
@@ -27,7 +26,7 @@ func (d *Deb) Applicable(a db.Artifact) bool {
 	return a.OS == db.OSLinux && !a.Kind.ServedViaDockerOnly()
 }
 
-func (d *Deb) Repackage(_ context.Context, input Input) (*Output, error) {
+func (d *Deb) Repackage(ctx context.Context, input Input) (*Output, error) {
 	arch := debArch(input.Artifact.Arch)
 	version := strings.TrimPrefix(input.Release.Version, "v")
 	if version == "" {
@@ -125,32 +124,29 @@ func (d *Deb) Repackage(_ context.Context, input Input) (*Output, error) {
 		})
 	}
 
-	// The ar container needs each member's exact byte length in its header.
-	dataTmp, err := os.CreateTemp(input.TmpDir, "deb-data-*")
-	if err != nil {
-		return nil, fmt.Errorf("create deb temp: %w", err)
-	}
 	// dpkg creates no leading directories of its own, so a package installing
 	var preEntries []tarEntry
 	if installDir != "/usr/bin/" {
 		preEntries = append(preEntries, tarEntry{Name: "." + installDir, Mode: 0o755, Dir: true})
 	}
+	entryName := "." + installDir + fileName
 
-	dataLen, err := streamDebData(dataTmp, artifactReader, "."+installDir+fileName, input.Size, mode, preEntries, extraEntries)
-	if err != nil {
-		dataTmp.Close()
-		os.Remove(dataTmp.Name())
+	// The ar header of data.tar.gz names its exact length. A first pass compresses the member into a counter.
+	var counter countingWriter
+	if err := streamDebData(&counter, ctxReader{ctx, artifactReader}, entryName, input.Size, mode, preEntries, extraEntries); err != nil {
 		return nil, err
+	}
+	dataLen := counter.n
+	second, err := reopenInput(input)
+	if err != nil {
+		return nil, fmt.Errorf("reopen the artifact for the deb data member: %w", err)
 	}
 
 	debBinary := []byte("2.0\n")
 	filename := fmt.Sprintf("%s_%s_%s.deb", pkgName, version, arch)
 
 	r := streamPipe(func(w io.Writer) error {
-		defer func() {
-			dataTmp.Close()
-			os.Remove(dataTmp.Name())
-		}()
+		defer second.Close()
 		if _, err := io.WriteString(w, "!<arch>\n"); err != nil {
 			return err
 		}
@@ -160,10 +156,9 @@ func (d *Deb) Repackage(_ context.Context, input Input) (*Output, error) {
 		if err := writeArMember(w, "control.tar.gz", bytes.NewReader(controlTar), int64(len(controlTar))); err != nil {
 			return err
 		}
-		if _, err := dataTmp.Seek(0, io.SeekStart); err != nil {
-			return err
-		}
-		return writeArMember(w, "data.tar.gz", dataTmp, dataLen)
+		return writeArMemberFunc(w, "data.tar.gz", dataLen, func(mw io.Writer) error {
+			return streamDebData(mw, ctxReader{ctx, second}, entryName, input.Size, mode, preEntries, extraEntries)
+		})
 	})
 
 	return &Output{
@@ -174,49 +169,114 @@ func (d *Deb) Repackage(_ context.Context, input Input) (*Output, error) {
 }
 
 // streamDebData writes the data tar.gz (the artifact at name, then any extra
-// small entries such as the create_service systemd unit) to f and returns the
-// number of compressed bytes written. An empty extra list produces the exact
-// single-entry member of before, so flag-off debs stay byte-identical.
-func streamDebData(f *os.File, r io.Reader, name string, size, mode int64, pre, extra []tarEntry) (int64, error) {
-	gw := gzip.NewWriter(f)
+// small entries such as the create_service systemd unit) to w. An empty extra
+// list produces the exact single-entry member of before, so flag-off debs stay
+// byte-identical.
+func streamDebData(w io.Writer, r io.Reader, name string, size, mode int64, pre, extra []tarEntry) error {
+	gw := gzip.NewWriter(w)
 	tw := tar.NewWriter(gw)
 	for _, e := range pre {
 		if err := tw.WriteHeader(debTarHeader(e)); err != nil {
-			return 0, fmt.Errorf("write data tar header %q: %w", e.Name, err)
+			return fmt.Errorf("write data tar header %q: %w", e.Name, err)
 		}
 		if !e.Dir {
 			if _, err := tw.Write(e.Data); err != nil {
-				return 0, fmt.Errorf("write data entry %q: %w", e.Name, err)
+				return fmt.Errorf("write data entry %q: %w", e.Name, err)
 			}
 		}
 	}
 	if err := tw.WriteHeader(&tar.Header{Name: name, Size: size, Mode: mode}); err != nil {
-		return 0, fmt.Errorf("write data tar header: %w", err)
+		return fmt.Errorf("write data tar header: %w", err)
 	}
 	if _, err := io.Copy(tw, r); err != nil {
-		return 0, fmt.Errorf("write data: %w", err)
+		return fmt.Errorf("write data: %w", err)
 	}
 	for _, e := range extra {
 		if err := tw.WriteHeader(debTarHeader(e)); err != nil {
-			return 0, fmt.Errorf("write data tar header %q: %w", e.Name, err)
+			return fmt.Errorf("write data tar header %q: %w", e.Name, err)
 		}
 		if !e.Dir {
 			if _, err := tw.Write(e.Data); err != nil {
-				return 0, fmt.Errorf("write data entry %q: %w", e.Name, err)
+				return fmt.Errorf("write data entry %q: %w", e.Name, err)
 			}
 		}
 	}
 	if err := tw.Close(); err != nil {
+		return err
+	}
+	return gw.Close()
+}
+
+// countingWriter discards its input and counts it.
+type countingWriter struct{ n int64 }
+
+func (c *countingWriter) Write(p []byte) (int, error) {
+	c.n += int64(len(p))
+	return len(p), nil
+}
+
+// ctxReader stops a read once ctx ends, so a client that hangs up stops the work.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
 		return 0, err
 	}
-	if err := gw.Close(); err != nil {
-		return 0, err
+	return c.r.Read(p)
+}
+
+// reopenInput opens the artifact stream of input again from its first byte.
+func reopenInput(input Input) (io.ReadCloser, error) {
+	if input.Reopen != nil {
+		rc, size, err := input.Reopen()
+		if err != nil {
+			return nil, err
+		}
+		if size != input.Size {
+			rc.Close()
+			return nil, fmt.Errorf("the artifact stream changed length: %d, then %d", input.Size, size)
+		}
+		return rc, nil
 	}
-	fi, err := f.Stat()
-	if err != nil {
-		return 0, err
+	seeker, ok := input.Reader.(io.ReadSeeker)
+	if !ok {
+		return nil, fmt.Errorf("the input has no Reopen and its reader cannot seek")
 	}
-	return fi.Size(), nil
+	if _, err := seeker.Seek(0, io.SeekStart); err != nil {
+		return nil, err
+	}
+	return io.NopCloser(seeker), nil
+}
+
+// writeArMemberFunc writes an ar member of size bytes whose body body writes.
+// A body that writes another length fails, because the header is already out.
+func writeArMemberFunc(w io.Writer, name string, size int64, body func(io.Writer) error) error {
+	if err := writeArHeader(w, name, size); err != nil {
+		return err
+	}
+	cw := &countingPassWriter{w: w}
+	if err := body(cw); err != nil {
+		return err
+	}
+	if cw.n != size {
+		return fmt.Errorf("ar member %s: wrote %d bytes, the header says %d", name, cw.n, size)
+	}
+	return writeArPad(w, size)
+}
+
+// countingPassWriter counts what it passes to w.
+type countingPassWriter struct {
+	w io.Writer
+	n int64
+}
+
+func (c *countingPassWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	c.n += int64(n)
+	return n, err
 }
 
 func DebServiceUnitPath(pkgName string) string {
@@ -260,20 +320,29 @@ func buildTarGZ(entries []tarEntry) ([]byte, error) {
 }
 
 func writeArMember(w io.Writer, name string, body io.Reader, size int64) error {
-	header := fmt.Sprintf("%-16s%-12d%-6d%-6d%-8s%-10d`\n",
-		name, 0, 0, 0, "100644", size)
-	if _, err := io.WriteString(w, header); err != nil {
+	if err := writeArHeader(w, name, size); err != nil {
 		return err
 	}
 	if _, err := io.Copy(w, body); err != nil {
 		return err
 	}
-	if size%2 != 0 {
-		if _, err := io.WriteString(w, "\n"); err != nil {
-			return err
-		}
+	return writeArPad(w, size)
+}
+
+func writeArHeader(w io.Writer, name string, size int64) error {
+	header := fmt.Sprintf("%-16s%-12d%-6d%-6d%-8s%-10d`\n",
+		name, 0, 0, 0, "100644", size)
+	_, err := io.WriteString(w, header)
+	return err
+}
+
+// writeArPad ends an odd-length member on an even offset, as ar requires.
+func writeArPad(w io.Writer, size int64) error {
+	if size%2 == 0 {
+		return nil
 	}
-	return nil
+	_, err := io.WriteString(w, "\n")
+	return err
 }
 
 // debPostinst is the maintainer script that sets the create_service unit up
