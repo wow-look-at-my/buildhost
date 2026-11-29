@@ -19,6 +19,7 @@ import (
 	"github.com/spf13/cobra"
 	"github.com/wow-look-at-my/buildhost/internal/admin"
 	"github.com/wow-look-at-my/buildhost/internal/auth"
+	"github.com/wow-look-at-my/buildhost/internal/apt"
 	"github.com/wow-look-at-my/buildhost/internal/brew"
 	"github.com/wow-look-at-my/buildhost/internal/buildinfo"
 	"github.com/wow-look-at-my/buildhost/internal/cicache"
@@ -175,6 +176,11 @@ var serveCmd = &cobra.Command{
 		go func() {
 			if err := brew.BackfillHistoryDigests(ctx); err != nil {
 				slog.Error("brew: tap history digest backfill incomplete", "err", err)
+			}
+		}()
+		go func() {
+			if err := apt.BackfillDigests(ctx); err != nil {
+				slog.Error("apt: deb digest backfill incomplete", "err", err)
 			}
 		}()
 		slog.Info("starting server", "addr", cfg.ListenAddr)

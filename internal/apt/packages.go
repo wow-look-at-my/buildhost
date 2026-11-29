@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/wow-look-at-my/buildhost/internal/auth"
 	"github.com/wow-look-at-my/buildhost/internal/db"
+	"github.com/wow-look-at-my/buildhost/internal/pkgfail"
 	"github.com/wow-look-at-my/buildhost/internal/repackage"
 	"github.com/wow-look-at-my/buildhost/internal/static"
 )
@@ -65,7 +67,7 @@ func (idx aptIndex) packages(debArch string) (string, error) {
 	for _, e := range idx.entries {
 		entry, err := idx.h.packagesEntry(idx.ctx, e.project, e.release, debArch, idx.baseURL, e.pool)
 		if err != nil {
-			pkgfail.Record("apt", e.project.Name, e.release.Version, err)
+			pkgfail.Record("apt", e.project.Name, "linux/"+goArchFromDeb(debArch), e.release.Version, err)
 			if !idx.scoped {
 				slog.ErrorContext(idx.ctx, "apt index failed", "index", idx.label, "project", e.project.Name,
 					"version", e.release.Version, "arch", debArch, "err", err)
@@ -75,6 +77,7 @@ func (idx aptIndex) packages(debArch string) (string, error) {
 				"version", e.release.Version, "arch", debArch, "err", err)
 			continue
 		}
+		pkgfail.Clear("apt", e.project.Name, "linux/"+goArchFromDeb(debArch))
 		b.WriteString(entry)
 	}
 	return b.String(), nil

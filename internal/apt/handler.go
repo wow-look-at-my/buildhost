@@ -63,6 +63,8 @@ type Handler struct {
 
 	Gen    *repackage.Generator
 	Signer *Signer
+
+	digests digestFlights
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
