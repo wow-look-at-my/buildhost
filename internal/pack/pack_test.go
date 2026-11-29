@@ -7,12 +7,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/wow-look-at-my/buildhost/internal/elffixture"
 )
 
 // requireUPX skips when the host has no packer.
@@ -23,30 +23,10 @@ func requireUPX(t *testing.T) {
 	}
 }
 
-// buildELF compiles a real Linux executable to pack. A synthetic ELF is not
-// enough: the packer validates the program headers and refuses a stub.
+// buildELF compiles a real Linux executable to pack.
 func buildELF(t *testing.T) string {
 	t.Helper()
-	dir := t.TempDir()
-	src := filepath.Join(dir, "main.go")
-	require.NoError(t, os.WriteFile(src, []byte(
-		"package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\"packed-fixture\") }\n"), 0o644))
-	out := filepath.Join(dir, "fixture")
-	cmd := exec.Command("go", "build", "-o", out, src)
-	env := make([]string, 0, len(os.Environ())+3)
-	for _, kv := range os.Environ() {
-		// A test run under go-toolchain has -mod=vendor in GOFLAGS, which a
-		// standalone fixture file has no vendor directory for.
-		if strings.HasPrefix(kv, "GOFLAGS=") {
-			continue
-		}
-		env = append(env, kv)
-	}
-	cmd.Env = append(env, "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
-	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Skipf("cannot build an ELF fixture (no go toolchain?): %s: %s", err, b)
-	}
-	return out
+	return elffixture.Build(t, "packed-fixture")
 }
 
 func TestPackShrinksAnELFAndRoundTrips(t *testing.T) {

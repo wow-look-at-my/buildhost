@@ -8,10 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
@@ -20,6 +18,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/wow-look-at-my/buildhost/internal/db"
+	"github.com/wow-look-at-my/buildhost/internal/elffixture"
 	"github.com/wow-look-at-my/buildhost/internal/pack"
 	"github.com/wow-look-at-my/buildhost/internal/recompress"
 	"github.com/wow-look-at-my/buildhost/internal/storage"
@@ -111,26 +110,7 @@ func buildELFFixture(t *testing.T) []byte {
 // line is a different artifact.
 func buildELFFixtureSaying(t *testing.T, line string) []byte {
 	t.Helper()
-	dir := t.TempDir()
-	src := filepath.Join(dir, "main.go")
-	require.NoError(t, os.WriteFile(src, []byte(
-		"package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\""+line+"\") }\n"), 0o644))
-	out := filepath.Join(dir, "fixture")
-	cmd := exec.Command("go", "build", "-o", out, src)
-	env := make([]string, 0, len(os.Environ())+3)
-	for _, kv := range os.Environ() {
-		if strings.HasPrefix(kv, "GOFLAGS=") {
-			continue
-		}
-		env = append(env, kv)
-	}
-	cmd.Env = append(env, "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64")
-	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Skipf("cannot build an ELF fixture (no go toolchain?): %s: %s", err, b)
-	}
-	data, err := os.ReadFile(out)
-	require.NoError(t, err)
-	return data
+	return elffixture.Bytes(t, line)
 }
 
 func testPacker(t *testing.T) *pack.Packer { return pack.New(t.TempDir()) }
@@ -170,9 +150,14 @@ func TestRawIdentityIsPacked(t *testing.T) {
 // the upload and identical on a repeat.
 func TestRawWithoutAPackerIsStillComplete(t *testing.T) {
 	t.Serial()
+	// The fixture needs a go command, so it is built before PATH is emptied.
+	elf := buildELFFixture(t)
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv(pack.EnvOverride, "")
-	f := newRawFixture(t, buildELFFixture(t))
+	if pack.New(t.TempDir()).Available() {
+		t.Skip("the image path holds a packer on this host, so no test can hide it")
+	}
+	f := newRawFixture(t, elf)
 	sh := newTestShaper(t)
 
 	rec := f.get(t, sh, "", "", "")
