@@ -56,22 +56,12 @@ func retryWait(resp *http.Response) time.Duration {
 	return retryEvery
 }
 
-// deadlineErr names the status that was still coming back when the deadline
-// arrived. A request the deadline cut off reports the same way as a wait it cut
-// short, so the caller always learns which status was repeating.
-func deadlineErr(what string, status int) error {
-	if status == 0 {
-		return fmt.Errorf("%s: the %s deadline passed before the registry answered", what, fetchDeadline)
-	}
-	return fmt.Errorf("%s: HTTP %d, and the %s deadline passed", what, status, fetchDeadline)
-}
-
 // pause logs a retry and waits, or fails when the deadline has passed.
 func pause(ctx context.Context, what string, status int, wait time.Duration) error {
 	fmt.Fprintf(os.Stderr, "shellgen: %s: HTTP %d; asking again in %s\n", what, status, wait)
 	select {
 	case <-ctx.Done():
-		return deadlineErr(what, status)
+		return fmt.Errorf("%s: HTTP %d, and the %s deadline passed while waiting", what, status, fetchDeadline)
 	case <-time.After(wait):
 		return nil
 	}
@@ -133,7 +123,7 @@ func client() *http.Client { return &http.Client{Timeout: 2 * time.Minute} }
 
 func fetchToken(ctx context.Context) (string, error) {
 	var resp *http.Response
-	status := 0
+	last := 0
 	for {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, tokenURL, nil)
 		if err != nil {
@@ -141,17 +131,13 @@ func fetchToken(ctx context.Context) (string, error) {
 		}
 		resp, err = client().Do(req)
 		if err != nil {
-			// A request the deadline cut off is the same outcome as a wait it cut short.
-			if ctx.Err() != nil {
-				return "", deadlineErr("registry token", status)
-			}
-			return "", fmt.Errorf("registry token: %w", err)
+			return "", gaveUp(ctx, "registry token", last, err)
 		}
 		if !retryable(resp.StatusCode) {
 			break
 		}
-		status = resp.StatusCode
-		wait := retryWait(resp)
+		status, wait := resp.StatusCode, retryWait(resp)
+		last = status
 		resp.Body.Close()
 		if err := pause(ctx, "registry token", status, wait); err != nil {
 			return "", err
@@ -173,8 +159,16 @@ func fetchToken(ctx context.Context) (string, error) {
 	return t.Token, nil
 }
 
+// gaveUp names the status the registry kept answering when the deadline ends a request in flight.
+func gaveUp(ctx context.Context, what string, status int, err error) error {
+	if status != 0 && ctx.Err() != nil {
+		return fmt.Errorf("%s: HTTP %d, and the %s deadline passed on the next request: %w", what, status, fetchDeadline, err)
+	}
+	return fmt.Errorf("%s: %w", what, err)
+}
+
 func get(ctx context.Context, token, p, accept string) (io.ReadCloser, error) {
-	status := 0
+	last := 0
 	for {
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, registryURL+p, nil)
 		if err != nil {
@@ -186,17 +180,13 @@ func get(ctx context.Context, token, p, accept string) (io.ReadCloser, error) {
 		}
 		resp, err := client().Do(req)
 		if err != nil {
-			// A request the deadline cut off is the same outcome as a wait it cut short.
-			if ctx.Err() != nil {
-				return nil, deadlineErr("GET "+p, status)
-			}
-			return nil, fmt.Errorf("GET %s: %w", p, err)
+			return nil, gaveUp(ctx, "GET "+p, last, err)
 		}
 		if resp.StatusCode == http.StatusOK {
 			return resp.Body, nil
 		}
-		status = resp.StatusCode
-		wait := retryWait(resp)
+		status, wait := resp.StatusCode, retryWait(resp)
+		last = status
 		resp.Body.Close()
 		if !retryable(status) {
 			return nil, fmt.Errorf("GET %s: HTTP %d", p, status)

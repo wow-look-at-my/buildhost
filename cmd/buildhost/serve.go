@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
@@ -24,14 +25,15 @@ import (
 	"github.com/wow-look-at-my/buildhost/internal/config"
 	"github.com/wow-look-at-my/buildhost/internal/db"
 	"github.com/wow-look-at-my/buildhost/internal/diskusage"
+	"github.com/wow-look-at-my/buildhost/internal/liveapply"
 	"github.com/wow-look-at-my/buildhost/internal/mirror"
+	"github.com/wow-look-at-my/buildhost/internal/recompress"
 	"github.com/wow-look-at-my/buildhost/internal/retention"
 	"github.com/wow-look-at-my/buildhost/internal/runfiles"
-	"github.com/wow-look-at-my/buildhost/internal/secretserver"
+	"github.com/wow-look-at-my/buildhost/internal/scratch"
 	"github.com/wow-look-at-my/buildhost/internal/server"
 	"github.com/wow-look-at-my/buildhost/internal/sites"
 	"github.com/wow-look-at-my/buildhost/internal/storage"
-	"github.com/wow-look-at-my/buildhost/internal/telemetry"
 	"github.com/wow-look-at-my/buildhost/internal/uploads"
 )
 
@@ -63,8 +65,7 @@ var serveCmd = &cobra.Command{
 			return err
 		}
 		config.SetStored(stored)
-		cfg = config.Load()
-		config.MarkStarted()
+		cfg = config.Reload()
 		// Refuse to start on a configuration that cannot serve correctly, rather
 		// than degrade silently at request time.
 		if err := cfg.Validate(); err != nil {
@@ -84,18 +85,22 @@ var serveCmd = &cobra.Command{
 			slog.Info("set GOMEMLIMIT from cgroup", "bytes", limit)
 		}
 
-		if cfg.OTELEndpoint != "" {
-			shutdown, err := telemetry.Init(context.Background(), cfg.OTELEndpoint, buildinfo.Version())
-			if err != nil {
-				return fmt.Errorf("init telemetry: %w", err)
-			}
-			defer func() {
-				ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-				defer cancel()
-				shutdown(ctx)
-			}()
-			slog.Info("telemetry enabled", "endpoint", cfg.OTELEndpoint)
+		tel := &liveapply.Telemetry{}
+		if err := tel.Apply(cfg.OTELEndpoint); err != nil {
+			return fmt.Errorf("init telemetry: %w", err)
 		}
+		defer tel.Shutdown()
+
+		// The spool directories for in-progress uploads stay on the data volume; everything else scratch goes to TMPDIR.
+		if err := scratch.Configure(cfg.TempDir); err != nil {
+			return fmt.Errorf("BUILDHOST_TEMP_DIR: %w", err)
+		}
+		reclaimed := sweepScratch(cfg)
+		slog.Info("scratch root resolved", "dir", scratch.Root(), "reclaimed_bytes", reclaimed)
+
+		recomp := recompress.NewFromSettings(recompress.ConfigFrom(cfg))
+		recompress.Set(recomp)
+		defer recomp.Close()
 
 		if err := database.SeedRetentionSettings(context.Background(), cfg.RetentionKeepN, int(cfg.RetentionRecencyGuard.Hours())); err != nil {
 			return fmt.Errorf("seed retention settings: %w", err)
@@ -112,7 +117,7 @@ var serveCmd = &cobra.Command{
 		}
 		store := storage.NewTraced(fsStore)
 
-		if err := sites.ConvertTarSites(context.Background(), database, store, cfg.DataDir+"/tmp"); err != nil {
+		if err := sites.ConvertTarSites(context.Background(), database, store, scratch.Root()); err != nil {
 			slog.Error("sites: tar conversion incomplete", "err", err)
 		}
 
@@ -142,20 +147,30 @@ var serveCmd = &cobra.Command{
 		}
 
 		srv := server.New(cfg, database, store)
-		if p := cfg.GitHubAppProblem(); p != "" {
-			slog.Error("GitHub App credential ignored; fix it on the admin Settings page", "problem", p)
+		gh := &liveapply.GitHub{Ctx: ctx}
+		if err := gh.Apply(cfg); err != nil {
+			return err
 		}
-		switch {
-		case cfg.SecretServerToken == "":
-			slog.Error("no BUILDHOST_SECRET_SERVER_TOKEN: buildhost gets no GitHub credential from secret-server", "github_credential", auth.GitHubCredentialSource())
-		case cfg.GitHubToken != "" || cfg.HasGitHubApp():
-			slog.Warn("secret-server: the GitHub credential in the environment takes precedence; the machine token is not used")
-		default:
-			src := &secretserver.Source{URL: secretserver.URL, Token: cfg.SecretServerToken}
-			if err := src.Start(ctx); err != nil {
-				return err
+		// A saved setting takes effect here. Nothing below reads cfg for a value the dashboard can change.
+		sweeperWake := make(chan struct{}, 1)
+		interval := cfg.RetentionInterval
+		config.OnChange(func(c config.Config) {
+			fsStore.SetCompress(c.StorageCompress)
+			recomp.Apply(recompress.ConfigFrom(c))
+			if err := tel.Apply(c.OTELEndpoint); err != nil {
+				slog.Error("telemetry: the new endpoint is not in use", "endpoint", c.OTELEndpoint, "err", err)
 			}
-		}
+			if err := gh.Apply(c); err != nil {
+				slog.Error("GitHub credential: the new settings are not in use", "err", err)
+			}
+			if c.RetentionInterval != interval {
+				interval = c.RetentionInterval
+				select {
+				case sweeperWake <- struct{}{}:
+				default:
+				}
+			}
+		})
 		// One background worker hashes what the brew tap history still lacks, so no tap request has to.
 		go func() {
 			if err := brew.BackfillHistoryDigests(ctx); err != nil {
@@ -170,7 +185,10 @@ var serveCmd = &cobra.Command{
 			}
 		}()
 
-		startRetentionSweeper(ctx, cfg, database, store)
+		startRetentionSweeper(ctx, database, store, sweeperWake)
+		busy := func() bool { return admin.InflightWrites() > 0 }
+		// Reclaim leftover scratch for as long as the process runs.
+		go runScratchJanitor(ctx)
 		// Sweep expired chunked-upload sessions (abandoned spool files).
 		uploads.StartJanitor(ctx)
 		(&runfiles.Janitor{
@@ -179,9 +197,13 @@ var serveCmd = &cobra.Command{
 			DataDir:        cfg.DataDir,
 			Keep:           cfg.RunFilesKeep,
 			MinFreePercent: cfg.RunFilesMinFreePercent,
-			RunEnded:       auth.GitHubRunEnded,
-			Disk:           diskusage.Get,
-			Busy:           func() bool { return admin.InflightWrites() > 0 },
+			Live: func() (time.Duration, float64) {
+				c := config.Current()
+				return c.RunFilesKeep, c.RunFilesMinFreePercent
+			},
+			RunEnded: auth.GitHubRunEnded,
+			Disk:     diskusage.Get,
+			Busy:     busy,
 		}).Start(ctx)
 		(&cicache.Janitor{
 			DB:             database,
@@ -189,8 +211,12 @@ var serveCmd = &cobra.Command{
 			DataDir:        cfg.DataDir,
 			Keep:           cfg.CacheKeep,
 			MinFreePercent: cfg.CacheMinFreePercent,
-			Disk:           diskusage.Get,
-			Busy:           func() bool { return admin.InflightWrites() > 0 },
+			Live: func() (time.Duration, float64) {
+				c := config.Current()
+				return c.CacheKeep, c.CacheMinFreePercent
+			},
+			Disk: diskusage.Get,
+			Busy: busy,
 		}).Start(ctx)
 		(&mirror.Janitor{
 			DB:             database,
@@ -198,8 +224,12 @@ var serveCmd = &cobra.Command{
 			DataDir:        cfg.DataDir,
 			Keep:           cfg.MirrorKeep,
 			MinFreePercent: cfg.MirrorMinFreePercent,
-			Disk:           diskusage.Get,
-			Busy:           func() bool { return admin.InflightWrites() > 0 },
+			Live: func() (time.Duration, float64) {
+				c := config.Current()
+				return c.MirrorKeep, c.MirrorMinFreePercent
+			},
+			Disk: diskusage.Get,
+			Busy: busy,
 		}).Start(ctx)
 
 		select {
@@ -237,48 +267,49 @@ var serveCmd = &cobra.Command{
 	},
 }
 
-var errRestartRequested = errors.New("restart requested from the admin dashboard")
-
-// startRetentionSweeper launches the background GC sweeper when a positive
-// interval is configured. It is report-only unless BUILDHOST_RETENTION_ENFORCE is
-// set, defers a tick. This holds while writes are in flight (the same counter
-// /ready-to-update uses), and exits when ctx is cancelled at shutdown.
-func startRetentionSweeper(ctx context.Context, cfg config.Config, database *db.DB, store storage.Storage) {
-	if cfg.RetentionInterval <= 0 {
-		return
-	}
-	slog.Info("retention sweeper enabled",
-		"interval", cfg.RetentionInterval, "enforce", cfg.RetentionEnforce)
-	go func() {
-		t := time.NewTicker(cfg.RetentionInterval)
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				if n := admin.InflightWrites(); n > 0 {
-					slog.Info("retention: deferring sweep, writes in flight", "inflight", n)
-					continue
-				}
-				// Read the live (dashboard-editable) policy each cycle so edits
-				settings, err := database.GetRetentionSettings(ctx)
-				if err != nil {
-					slog.Error("retention sweep: load settings failed", "err", err)
-					continue
-				}
-				ret := retention.New(database, store, retention.ConfigFromSettings(settings, cfg.RetentionEnforce)).
-					WithRecordDeleter(recordDeleterFor(cfg))
-				rep, err := ret.Run(ctx)
-				if err != nil {
-					slog.Error("retention sweep failed", "err", err)
-					continue
-				}
-				logRetentionReport(rep)
-			}
-		}
-	}()
+// sweepScratch reclaims orphaned temporary files from the active scratch root
+// and from the {DataDir}/tmp an earlier version wrote.
+func sweepScratch(cfg config.Config) scratch.SweepReport {
+	return scratchJanitor(cfg).Run()
 }
+
+func scratchJanitor(cfg config.Config) *scratch.Janitor {
+	return &scratch.Janitor{
+		Root:      scratch.Root(),
+		LegacyDir: filepath.Join(cfg.DataDir, "tmp"),
+		CacheDir:  filepath.Join(scratch.Root(), scratch.CacheDirName),
+		StaleAge:  cfg.ScratchAge,
+	}
+}
+
+// runScratchJanitor keeps reclaiming leftover scratch for as long as the
+// process runs. Only files past the stale age are eligible, so a request in
+// flight is never touched.
+func runScratchJanitor(ctx context.Context) {
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(sweepEvery(config.Current().ScratchAge)):
+			scratchJanitor(config.Current()).Run()
+		}
+	}
+}
+
+// sweepEvery picks how often to sweep, well inside the age that makes a file
+// orphaned.
+func sweepEvery(staleAge time.Duration) time.Duration {
+	every := staleAge / 2
+	if every < 10*time.Minute {
+		every = 10 * time.Minute
+	}
+	if every > time.Hour {
+		every = time.Hour
+	}
+	return every
+}
+
+var errRestartRequested = errors.New("restart requested from the admin dashboard")
 
 func logRetentionReport(rep retention.Report) {
 	if rep.Enforced {

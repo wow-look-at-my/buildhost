@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/wow-look-at-my/buildhost/internal/auth"
 	"github.com/wow-look-at-my/buildhost/internal/diskusage"
 	"github.com/wow-look-at-my/buildhost/internal/mirror"
 )
@@ -42,6 +43,8 @@ type mirrorReleaseAssetRow struct {
 type mirrorUpstreamRow struct {
 	Service string `json:"service"`
 	Remote  string `json:"remote"`
+	// URL is where a client reaches this upstream through buildhost.
+	URL string `json:"url"`
 }
 
 // apiMirror lists what the registry mirror holds, and when the janitor deletes each blob unless a pull reads it again.
@@ -63,7 +66,7 @@ func (s *Server) apiMirror(w http.ResponseWriter, r *http.Request) {
 	for idx, b := range blobs {
 		blobRows[len(blobs)-1-idx] = mirrorBlobRow{
 			Upstream: b.Upstream, Digest: b.Digest, MediaType: b.MediaType, Size: b.Size,
-			CreatedAt: b.CreatedAt, UsedAt: b.UsedAt, Reads: b.Reads, ExpiresAt: b.UsedAt.Add(s.cfg.MirrorKeep),
+			CreatedAt: b.CreatedAt, UsedAt: b.UsedAt, Reads: b.Reads, ExpiresAt: b.UsedAt.Add(s.conf().MirrorKeep),
 		}
 		total += b.Size
 	}
@@ -83,22 +86,23 @@ func (s *Server) apiMirror(w http.ResponseWriter, r *http.Request) {
 	}
 	upstreams := make([]mirrorUpstreamRow, len(mirror.Upstreams))
 	for idx, u := range mirror.Upstreams {
-		upstreams[idx] = mirrorUpstreamRow{Service: u.Service, Remote: u.Remote}
+		upstreams[idx] = mirrorUpstreamRow{Service: u.Service, Remote: u.Remote, URL: auth.DeriveServiceURL(r, "oci").String() + "/v2/" + u.Service + "/"}
 	}
 	resp := map[string]any{
-		"keep_seconds":           int64(s.cfg.MirrorKeep / time.Second),
+		"keep_seconds":           int64(s.conf().MirrorKeep / time.Second),
 		"check_interval_seconds": int64(mirror.CheckInterval / time.Second),
 		"tag_ttl_seconds":        int64(mirror.TagTTL / time.Second),
-		"min_free_percent":       s.cfg.MirrorMinFreePercent,
+		"min_free_percent":       s.conf().MirrorMinFreePercent,
 		"total_bytes":            total,
 		"upstreams":              upstreams,
 		"blobs":                  blobRows,
 		"tags":                   tagRows,
-		"release_upstream":       mirrorUpstreamRow{Service: mirror.ReleaseUpstream.Service, Remote: mirror.ReleaseUpstream.Remote},
-		"release_assets":         assetRows,
-		"janitor":                mirror.LastReport(),
+		"release_upstream": mirrorUpstreamRow{Service: mirror.ReleaseUpstream.Service, Remote: mirror.ReleaseUpstream.Remote,
+			URL: auth.DeriveServiceURL(r, "mirror").String() + "/github.com/<owner>/<repo>/releases/download/<tag>/<asset>"},
+		"release_assets": assetRows,
+		"janitor":        mirror.LastReport(),
 	}
-	if du, err := diskusage.Get(s.cfg.DataDir); err == nil && du.Total > 0 {
+	if du, err := diskusage.Get(s.conf().DataDir); err == nil && du.Total > 0 {
 		resp["disk_free"] = du.Free
 		resp["disk_total"] = du.Total
 		resp["disk_used"] = du.Used

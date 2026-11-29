@@ -163,7 +163,7 @@ func (s *Server) deletedBranches(w http.ResponseWriter, r *http.Request, enforce
 
 func (s *Server) retentionError(w http.ResponseWriter, r *http.Request, err error) {
 	slog.Error("admin api error", "err", err, "path", r.URL.Path)
-	http.Error(w, "internal error", http.StatusInternalServerError)
+	http.Error(w, err.Error(), http.StatusInternalServerError)
 }
 
 func (s *Server) retentionResponse(settings db.RetentionSettings, preview retention.Report) map[string]any {
@@ -171,8 +171,8 @@ func (s *Server) retentionResponse(settings db.RetentionSettings, preview retent
 		"keep_n":        settings.KeepN,
 		"recency_hours": settings.RecencyHours,
 		// The background sweeper is deploy-level config the dashboard cannot change.
-		"sweeper_enabled": s.cfg.RetentionInterval > 0,
-		"sweeper_enforce": s.cfg.RetentionEnforce,
+		"sweeper_enabled": s.conf().RetentionInterval > 0,
+		"sweeper_enforce": s.conf().RetentionEnforce,
 		"preview":         reportJSON(preview),
 	}
 }

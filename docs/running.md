@@ -11,10 +11,15 @@ buildhost bootstrap --name admin-token
 
 ## Settings
 
-The admin dashboard's **Settings** page lists every `BUILDHOST_*` variable, with where its value comes from. A value saved there lives in the `server_settings` table and takes precedence over the environment. Clear it to fall back to the environment, then the default. `config.Settings` is the list. A test fails when the server reads a variable it does not list.
+The admin dashboard's **Settings** page lists every `BUILDHOST_*` variable, with where its value comes from. A value saved there lives in the `server_settings` table and takes precedence over the environment. Saving an empty value stores an empty override. Clear removes the stored value, so the environment and then the default apply again. The GitHub App private key takes PEM text or a `.pem` file. A key that does not parse is refused and the previous value stays.
 
-- The upload limits apply at once. Every other setting applies at the next start. The page marks such a setting "restart pending" and has a **Start server** button. The button shuts down gracefully and exits non-zero, so the container start policy starts the server again.
-- A change after which `Config.Validate` fails is refused. A server that cannot start takes the dashboard down with it.
+The page shows the stored key's SHA-256 fingerprint, the same one GitHub lists for the App. `config.Settings` is the list. A test fails when the server reads a variable it does not list.
+
+- A saved setting applies at once. No setting on the page needs a restart. `config.Reload` loads the configuration again. It gives it to each `config.OnChange` function: the auth layer, the Go proxy, the GitHub credential, telemetry, the blob store and the retention sweeper. The janitors read `config.Current` before each sweep.
+- The page checks a value while the operator types. `POST /api/settings/{name}/validate` on the admin port runs the same check as a save and stores nothing. An error shows under the field and turns Save off. A warning names a state that saves but does not work yet, such as an App id with no private key.
+- The check covers the shape of the value (duration, size, percent, domain, URL, module path, PEM key) and the whole configuration after the change. A change after which `Config.Validate` fails is refused.
+- A site domain that changes keeps its old routes registered. They answer 404 while the domain is not the configured one.
+- The environment-only settings (the listen addresses, the data directory and the database path) are read before the database opens. The page shows them and cannot change them.
 - The server needs them before the database opens, or a bad stored value locks the operator out of the dashboard.
 - A secret's value never goes back to the browser. It is stored in plain text in the database. A database backup holds it.
 
@@ -67,6 +72,33 @@ To disable application-level zstd compression (e.g., on ZFS or Btrfs with filesy
 ```bash
 BUILDHOST_STORAGE_COMPRESS=false buildhost serve
 ```
+
+## Scratch root and download-time compression
+
+Request-path scratch (binary stripping, packing, repackaging, site archives) and the cache of packed binaries and compressed responses live in the `buildhost` directory under `TMPDIR` by default. The server makes that directory for itself, mode 0700, so no other program's file is ever inside the root the janitor sweeps. A container's durable volume therefore holds only durable data. `BUILDHOST_TEMP_DIR` names another root, and the server then uses that directory as it is.
+
+- `BUILDHOST_TEMP_DIR` -- scratch root. Default: `<TMPDIR>/buildhost`. Read from the environment only, at startup. A root that cannot be created stops the server.
+- `BUILDHOST_TEMP_STALE_AGE` -- how old an orphaned scratch file or an unfinished cache entry must be before the janitor reclaims it. Default `1h`.
+- `BUILDHOST_RECOMPRESS_CACHE_SIZE` -- size bound of the cache. Default `512M`.
+- `BUILDHOST_RECOMPRESS_CACHE_ENTRIES` -- entry-count bound. Default `512`.
+- `BUILDHOST_RECOMPRESS_CACHE_KEEP` -- lifetime of a cached packed binary or variant. Default `168h`. An entry that expires costs a new pack.
+- `BUILDHOST_RECOMPRESS_PER_IP` -- packs and recompressions one client address may start per window. Default `20`. `0` switches both off.
+- `BUILDHOST_RECOMPRESS_WINDOW` -- length of that window. Default `1m`.
+- `BUILDHOST_RECOMPRESS_LOAD_CEILING` -- one-minute load average per CPU at which the allowance reaches zero. Default `1`. Zero means system load is not consulted.
+- `BUILDHOST_PACK_WAIT` -- how long a download waits for the packer. Default `30s`. After that the stripped binary is served with `Cache-Control: no-store`. The pack goes on. Keep it below the read timeout of the reverse proxy.
+- `BUILDHOST_PACK_TIMEOUT` -- how long one pack may run before the server stops it. Default `10m`.
+- `BUILDHOST_PACK_CONCURRENCY` -- packs that run at the same time. Default `2`. `0` turns packing off.
+- `BUILDHOST_TRUSTED_PROXY_HOPS` -- proxies in front of the server that append to `X-Forwarded-For`. Default `2`, for Cloudflare and the nginx of `deploy/docker-compose.yml`. The client address is that many entries from the right. `0` trusts no header. A value that is too high lets a client choose its own throttle key.
+
+A value that does not parse stops the server at startup instead of reverting to a default. Every setting above but `BUILDHOST_TEMP_DIR` and `BUILDHOST_UPX` can be saved on the dashboard's Settings page, and a save applies with no restart.
+
+Packing the raw download of an ELF runs UPX as a separate program. The image ships it at `/usr/local/lib/buildhost/upx`. `BUILDHOST_UPX` names another packer, and `upx` on `PATH` is the last resort. With none of them the download is served stripped, and the server warns once at startup.
+
+The load figure behind the ceiling is the host's one-minute load average per CPU. It is read from procfs, or from the host's own `sysctl` program where procfs is absent (a Cosmopolitan build runs on macOS too, and reports `cosmo` as its OS there).
+
+Starting `buildhost serve` sweeps the active root and the `{BUILDHOST_DATA_DIR}/tmp` an earlier version wrote. A backlog of stripped binaries left there is reclaimed without operator action. Upload session spools in that directory are preserved.
+
+A container with a read-only root filesystem needs `BUILDHOST_TEMP_DIR` pointed at a writable mount.
 
 The admin dashboard starts automatically on a separate port (default `:9090`). Set `BUILDHOST_ADMIN_LISTEN_ADDR` to change the address, or set it to empty to disable.
 
