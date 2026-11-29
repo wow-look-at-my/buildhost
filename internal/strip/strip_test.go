@@ -23,12 +23,14 @@ func TestAvailable(t *testing.T) {
 
 func TestAvailable_NoExternalTools(t *testing.T) {
 	t.Serial()
+	// The fixture needs a go command, so it is built before PATH is emptied.
+	fixture := buildELFFixture(t)
 	t.Setenv("PATH", t.TempDir())
 	assert.True(t, Available())
 
 	dir := t.TempDir()
 	input := filepath.Join(dir, "bin")
-	require.NoError(t, os.WriteFile(input, buildELFFixture(t), 0o755))
+	require.NoError(t, os.WriteFile(input, fixture, 0o755))
 
 	res, err := Strip(input)
 	require.NoError(t, err)
