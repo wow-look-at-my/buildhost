@@ -188,23 +188,7 @@ func TestStrip_RealELFBinary(t *testing.T) {
 // both inspect and EXECUTE the stripped result.
 func buildELFFixture(t *testing.T) []byte {
 	t.Helper()
-	dir := t.TempDir()
-	src := filepath.Join(dir, "main.go")
-	require.NoError(t, os.WriteFile(src,
-		[]byte("package main\nimport \"fmt\"\nfunc main() { fmt.Println(\"strip-fixture-ok\") }\n"), 0o644))
-
-	out := filepath.Join(dir, "fixture")
-	cmd := exec.Command("go", "build", "-o", out, src)
-	cmd.Env = append(os.Environ(), "CGO_ENABLED=0")
-	if b, err := cmd.CombinedOutput(); err != nil {
-		t.Skipf("cannot build an ELF fixture (no go toolchain?): %s: %s", err, b)
-	}
-	data, err := os.ReadFile(out)
-	require.NoError(t, err)
-	if len(data) < 4 || string(data[:4]) != "\x7fELF" {
-		t.Skipf("host toolchain does not produce ELF binaries")
-	}
-	return data
+	return elffixture.Bytes(t, "strip-fixture-ok")
 }
 
 // The acceptance test for the whole package: a stripped binary must still RUN.
