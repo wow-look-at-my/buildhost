@@ -5,6 +5,7 @@ package elffixture
 import (
 	"fmt"
 	"github.com/wow-look-at-my/go-containers/set"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -14,16 +15,25 @@ import (
 )
 
 // Build compiles a linux/amd64 executable that prints line, and returns its path.
-//
-// The go command that runs the tests can be one that builds no Linux
-// executable. Otherwise, the go command can be one that go.mod sends to fetch
-// a newer release. So the build runs outside the module. That build is with
-// each go command on PATH in turn, and with none of the Go variables of the
-// test run.
-//
-// A CI run that cannot build the fixture fails. A skip there reads as a pass
-// and leaves every ELF test unrun.
 func Build(t testing.TB, line string) string {
+	t.Helper()
+	return build(t, "linux", "\x7fELF", line)
+}
+
+// BuildWindows compiles a windows/amd64 executable the same way. It is a real
+// PE file, which is the format the strip code must refuse.
+func BuildWindows(t testing.TB, line string) string {
+	t.Helper()
+	return build(t, "windows", "MZ", line)
+}
+
+// build runs outside the module, with each go command on PATH in turn and
+// with none of the Go variables of the test run. The go command of the test
+// run can be one that builds no Linux executable. Otherwise, the go command
+// can be one that go.mod sends to fetch a newer release. A CI run that cannot
+// build the fixture fails: a skip there reads as a pass and leaves the tests
+// unrun.
+func build(t testing.TB, goos, magic, line string) string {
 	t.Helper()
 	dir := t.TempDir()
 	src := filepath.Join(dir, "main.go")
@@ -37,9 +47,9 @@ func Build(t testing.TB, line string) string {
 	for _, gocmd := range goCommands() {
 		cmd := exec.Command(gocmd, "build", "-o", out, "main.go")
 		cmd.Dir = dir
-		cmd.Env = buildEnv()
+		cmd.Env = buildEnv(goos)
 		b, err := cmd.CombinedOutput()
-		if err == nil && isELF(out) {
+		if err == nil && hasMagic(out, magic) {
 			return out
 		}
 		os.Remove(out)
@@ -50,9 +60,9 @@ func Build(t testing.TB, line string) string {
 		reason = strings.Join(failures, "; ")
 	}
 	if os.Getenv("CI") != "" {
-		t.Fatalf("cannot build an ELF fixture, and a CI run must not skip the tests that need one: %s", reason)
+		t.Fatalf("cannot build a %s fixture, and a CI run must not skip the tests that need one: %s", goos, reason)
 	}
-	t.Skipf("cannot build an ELF fixture: %s", reason)
+	t.Skipf("cannot build a %s fixture: %s", goos, reason)
 	return ""
 }
 
@@ -96,7 +106,7 @@ func goCommands() []string {
 
 // buildEnv is the environment of the test run without its Go variables, plus
 // the target. GOTOOLCHAIN=local keeps the go command from a download.
-func buildEnv() []string {
+func buildEnv(goos string) []string {
 	env := make([]string, 0, len(os.Environ())+5)
 	for _, kv := range os.Environ() {
 		if strings.HasPrefix(kv, "GO") || strings.HasPrefix(kv, "CGO_") {
@@ -104,20 +114,21 @@ func buildEnv() []string {
 		}
 		env = append(env, kv)
 	}
-	return append(env, "CGO_ENABLED=0", "GOOS=linux", "GOARCH=amd64", "GOTOOLCHAIN=local")
+	return append(env, "CGO_ENABLED=0", "GOOS="+goos, "GOARCH=amd64", "GOTOOLCHAIN=local")
 }
 
-func isELF(path string) bool {
+// hasMagic reports whether the file starts with magic.
+func hasMagic(path, magic string) bool {
 	f, err := os.Open(path)
 	if err != nil {
 		return false
 	}
 	defer f.Close()
-	magic := make([]byte, 4)
-	if _, err := f.Read(magic); err != nil {
+	head := make([]byte, len(magic))
+	if _, err := io.ReadFull(f, head); err != nil {
 		return false
 	}
-	return string(magic) == "\x7fELF"
+	return string(head) == magic
 }
 
 func firstLine(b []byte) string {
