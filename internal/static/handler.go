@@ -13,8 +13,12 @@ import (
 	"strings"
 
 	"github.com/wow-look-at-my/buildhost/internal/auth"
+	"github.com/wow-look-at-my/buildhost/internal/config"
 	"github.com/wow-look-at-my/buildhost/internal/db"
+	"github.com/wow-look-at-my/buildhost/internal/pack"
+	"github.com/wow-look-at-my/buildhost/internal/recompress"
 	"github.com/wow-look-at-my/buildhost/internal/repackage"
+	"github.com/wow-look-at-my/buildhost/internal/scratch"
 	"github.com/wow-look-at-my/buildhost/internal/storage"
 )
 
@@ -27,7 +31,8 @@ func init() {
 	auth.OnReady(func() {
 		handler.DB = auth.DB()
 		handler.Store = auth.Store()
-		handler.TmpDir = auth.DataDir() + "/tmp"
+		handler.TmpDir = scratch.Root()
+		handler.Shaper = sharedShaper()
 
 		for _, format := range repackage.RegisteredFormats() {
 			RegisterRepackageFmt(format)
@@ -107,6 +112,30 @@ type staticHandler struct {
 	DB     *db.DB
 	Store  storage.Storage
 	TmpDir string
+	Shaper *Shaper
+}
+
+// sharedShaper returns the process-wide download shaper, building it from the
+// environment when nothing wired one first.
+func sharedShaper() *Shaper {
+	svc := recompress.Get()
+	if svc == nil {
+		cfg := config.Load()
+		svc = recompress.NewFromSettings(recompress.ConfigFrom(cfg))
+		recompress.Set(svc)
+	}
+	if !pack.Default().Available() {
+		// Say it once, at startup.
+		slog.Warn("no upx on PATH: downloads are served stripped and not packed")
+	}
+	return &Shaper{Cache: svc.Cache, Throttle: svc.Limiter, Limits: configuredPackLimits}
+}
+
+// configuredPackLimits reads the packer limits on each use, so a saved
+// setting applies with no restart.
+func configuredPackLimits() PackLimits {
+	c := config.Current()
+	return PackLimits{Wait: c.PackWait, Timeout: c.PackTimeout, Slots: c.PackConcurrency}
 }
 
 func (h *staticHandler) Serve(w http.ResponseWriter, r *http.Request) {
@@ -161,6 +190,7 @@ func (h *staticHandler) Serve(w http.ResponseWriter, r *http.Request) {
 		StaticURL: auth.DeriveServiceURL(r, "static"),
 		BaseURL:   auth.RequestBaseURL(r),
 		TmpDir:    h.TmpDir,
+		Shaper:    h.Shaper,
 	}
 
 	if osStr != "any" && archStr != "any" {
@@ -183,6 +213,16 @@ func (h *staticHandler) Serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	etag := computeETag(sctx, fmtStr)
+	// A recompressed raw download carries its own entity tag, because Vary alone
+	// does not stop a client replaying the identity tag onto a gzip response.
+	if fmtStr == "raw" {
+		w.Header().Set("Vary", "Accept-Encoding")
+		variant := ""
+		if q.Get("debug") == "1" {
+			variant = variantDebug
+		}
+		etag = rawETag(sctx, Negotiate(r.Header.Get("Accept-Encoding")), variant)
+	}
 	if match := r.Header.Get("If-None-Match"); match == etag {
 		w.WriteHeader(http.StatusNotModified)
 		return
@@ -197,7 +237,17 @@ func (h *staticHandler) Serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := f.Serve(w, r, sctx); err != nil {
+		// A chunked body that ends early looks complete. Abort the connection,
+		// so the client sees the failure.
+		if errors.Is(err, errBodyStarted) {
+			panic(http.ErrAbortHandler)
+		}
 		if w.Header().Get("Content-Length") == "" {
+			// The headers describe the artifact, not this error. A cache must not keep the error for the URL.
+			for _, name := range []string{"ETag", "Content-Encoding", "Content-Disposition", "X-Debug-Symbols"} {
+				w.Header().Del(name)
+			}
+			w.Header().Set("Cache-Control", "no-store")
 			http.Error(w, "not found", http.StatusNotFound)
 		}
 		return
@@ -235,12 +285,25 @@ func downloadPrincipal(ctx context.Context) string {
 	return ""
 }
 
+// clientIP is the address of the client, for the throttle and for download
+// attribution.
 func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if i := strings.IndexByte(xff, ','); i >= 0 {
-			return strings.TrimSpace(xff[:i])
+	return clientIPBehind(r, config.Current().TrustedProxyHops)
+}
+
+func clientIPBehind(r *http.Request, hops int) string {
+	var entries []string
+	if hops > 0 {
+		for _, line := range r.Header.Values("X-Forwarded-For") {
+			for _, e := range strings.Split(line, ",") {
+				if e = strings.TrimSpace(e); e != "" {
+					entries = append(entries, e)
+				}
+			}
 		}
-		return strings.TrimSpace(xff)
+	}
+	if len(entries) > 0 {
+		return entries[max(0, len(entries)-hops)]
 	}
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return host
