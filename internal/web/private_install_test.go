@@ -63,7 +63,7 @@ func TestProjectPage_PrivateProjectShowsAuthenticatedInstalls(t *testing.T) {
 	assert.Contains(t, body, `brew trust "`+brew+`/private/tap.git"`)
 	assert.Contains(t, body, `git config --global "http.`+brew+`/private/.extraHeader" "Authorization: Basic $(printf 'x:%s' "$TOKEN" | base64 | tr -d '\n')"`)
 	assert.Contains(t, body, `brew tap --custom-remote pazer/build "`+brew+`/private/tap.git"`)
-	assert.Contains(t, body, "brew install pazer/build/simple-llm-harness\n", "the sole nested formula installs under its root's name")
+	assert.Contains(t, body, "brew install pazer/build/simple-llm-harness</code>", "the sole nested formula installs under its root's name")
 	assert.NotContains(t, body, "brew tap pazer/build "+brew+"/tap.git", "the public tap does not list a private project")
 
 	assert.Contains(t, body, `curl -fsSL -H "Authorization: Bearer $TOKEN" http://apt.`+host+`/simple-llm-harness/slh/install.sh`)
