@@ -132,6 +132,16 @@ A re-check renders every visible project's formula and every past release's hist
 
 Only a slow refresh serves the tip.
 
+One project never holds the others back. A project whose latest formula fails to render keeps the formula the lineage's tip already holds for its path (`tipFile`, `tapkeep.go`). A project with none is left out. The failure is logged at error level with the project. The version and the error, and the admin dashboard's banner names it (`internal/pkgfail`) until the project renders again. A past release that fails to render is left out of the history and logged.
+
+`TestTapRefresh_ABrokenProjectHoldsNoOtherBack` guards it.
+
+Every lineage's refresh and the background filler want the tar.gz digests of a new release at the same moment. They share one generation per artifact and platform slot (`internal/flight`), which runs past the request that started it. A refresh after a publish therefore costs one tar.gz build of the new release, not one per lineage.
+
+When the filler drains, it marks every live lineage stale rather than dropping it, so the next request refreshes. The entry keeps the error of its last refresh: a lineage whose refresh fails keeps answering that error. This happens while the next refresh runs, and never falls back to its old tip in silence. `TestTapLineage_StaleMarkKeepsTheLastError` guards it.
+
+The tip commit's date is the epoch on purpose. Every commit carries a zero timestamp, so its sha depends only on its content.
+
 A failed refresh is an `errTapBuild` 500 for every request that waits on it. Every later request gets the same 500 until the next refresh succeeds, one `tapCacheTTL` later. `TestTapRefresh_FailureWithTipIsAnError` and `TestTapRefresh_FailureWithoutTipIsAnError` guard it. `TestServeUploadPack_FlushesBeforePackAssembly` guards the early flush. A refresh that once ran inside the request, under the global mutex, took longer than the CDN's origin timeout, and `brew update` failed with a 524.
 
 `TestTapRefresh_SlowRefreshServesPersistedTip` guards it.
