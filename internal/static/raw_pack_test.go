@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -91,7 +92,6 @@ func waitForIdle(t *testing.T, sh *Shaper) {
 
 // Every download that arrives while an artifact is packed shares one pack.
 func TestRawConcurrentDownloadsShareOnePack(t *testing.T) {
-	t.Serial()
 	f := newRawFixture(t, buildELFFixture(t))
 	packer := &scriptedPacker{release: make(chan struct{}), started: make(chan struct{}, 1)}
 	sh := newTestShaper(t)
@@ -125,7 +125,6 @@ func TestRawConcurrentDownloadsShareOnePack(t *testing.T) {
 // client gets the stripped binary, which no cache may keep, and the pack goes
 // on for the next client.
 func TestRawSlowPackServesTheStrippedBinaryUncached(t *testing.T) {
-	t.Serial()
 	f := newRawFixture(t, buildELFFixture(t))
 	packer := &scriptedPacker{release: make(chan struct{})}
 	sh := newTestShaper(t)
@@ -156,7 +155,6 @@ func TestRawSlowPackServesTheStrippedBinaryUncached(t *testing.T) {
 // A pack that the timeout stops gave no answer. Nothing is cached, and the
 // next download starts a new pack.
 func TestRawPackTimeoutIsRetried(t *testing.T) {
-	t.Serial()
 	f := newRawFixture(t, buildELFFixture(t))
 	packer := &scriptedPacker{release: make(chan struct{})}
 	sh := newTestShaper(t)
@@ -179,7 +177,6 @@ func TestRawPackTimeoutIsRetried(t *testing.T) {
 // the payload of the URL: cached, the same on every download, and the packer
 // is not asked again.
 func TestRawPackRefusalMakesTheStrippedBinaryThePayload(t *testing.T) {
-	t.Serial()
 	f := newRawFixture(t, buildELFFixture(t))
 	packer := &scriptedPacker{err: pack.ErrRefused}
 	sh := newTestShaper(t)
@@ -199,7 +196,6 @@ func TestRawPackRefusalMakesTheStrippedBinaryThePayload(t *testing.T) {
 // A packer failure that is no answer caches nothing. Each download is still a
 // complete program, and a later pack can succeed.
 func TestRawPackFailureIsNotCached(t *testing.T) {
-	t.Serial()
 	f := newRawFixture(t, buildELFFixture(t))
 	packer := &scriptedPacker{err: errors.New("the scratch disk is full")}
 	sh := newTestShaper(t)
@@ -219,7 +215,6 @@ func TestRawPackFailureIsNotCached(t *testing.T) {
 
 // Zero slots turn packing off. The stripped binary is then the payload.
 func TestRawPackingCanBeTurnedOff(t *testing.T) {
-	t.Serial()
 	f := newRawFixture(t, buildELFFixture(t))
 	packer := &scriptedPacker{}
 	sh := newTestShaper(t)
@@ -235,7 +230,6 @@ func TestRawPackingCanBeTurnedOff(t *testing.T) {
 
 // No more packs run at once than there are slots.
 func TestRawPacksAreBoundedBySlots(t *testing.T) {
-	t.Serial()
 	packer := &scriptedPacker{release: make(chan struct{})}
 	sh := newTestShaper(t)
 	sh.Pack = packer
@@ -246,6 +240,7 @@ func TestRawPacksAreBoundedBySlots(t *testing.T) {
 		f := newRawFixture(t, buildELFFixtureSaying(t, "slot-fixture-"+strconv.Itoa(i)))
 		requireStatus(t, f.get(t, sh, "", "", ""))
 	}
+	require.Eventually(t, func() bool { return packer.count() == 1 }, 10*time.Second, 5*time.Millisecond)
 	time.Sleep(100 * time.Millisecond)
 	assert.Equal(t, 1, packer.count(), "one slot runs one pack at a time")
 	close(packer.release)
@@ -281,15 +276,12 @@ func codedContext(t *testing.T, sh *Shaper) ServeContext {
 // download. The error tells the handler to abort the connection, the stream
 // has no end marker, and nothing is cached.
 func TestStreamCodedReportsAFailureAfterTheBodyStarted(t *testing.T) {
-	t.Serial()
 	sh := newTestShaper(t)
 	ctx := codedContext(t, sh)
 	boom := errors.New("the blob store failed")
-	// Random-like bytes keep the encoder from holding everything back.
-	data := make([]byte, 1<<20)
-	for i := range data {
-		data[i] = byte(i*7 + i>>8)
-	}
+	// Bytes that do not compress make each encoder write before the failure.
+	data := make([]byte, 4<<20)
+	_, _ = rand.NewChaCha8([32]byte{1}).Read(data)
 
 	for _, enc := range []coding{codingGzip, codingBr, codingZstd} {
 		rec := httptest.NewRecorder()
@@ -309,7 +301,6 @@ func TestStreamCodedReportsAFailureAfterTheBodyStarted(t *testing.T) {
 
 // A failure before any byte leaves no coding header on the error response.
 func TestStreamCodedBeforeTheBodyLeavesNoCodingHeader(t *testing.T) {
-	t.Serial()
 	sh := newTestShaper(t)
 	ctx := codedContext(t, sh)
 	rec := httptest.NewRecorder()
@@ -325,15 +316,12 @@ func TestStreamCodedBeforeTheBodyLeavesNoCodingHeader(t *testing.T) {
 
 // A variant that does not fit in the cache still reaches the client whole.
 func TestStreamCodedSurvivesACacheThatCannotHoldTheVariant(t *testing.T) {
-	t.Serial()
 	cache, err := recompress.NewCache(t.TempDir(), 64, 4, time.Hour)
 	require.NoError(t, err)
 	sh := &Shaper{Cache: cache}
 	ctx := codedContext(t, sh)
 	data := make([]byte, 1<<16)
-	for i := range data {
-		data[i] = byte(i*7 + i>>8)
-	}
+	_, _ = rand.NewChaCha8([32]byte{2}).Read(data)
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/file", nil)
 
@@ -367,7 +355,6 @@ func decodeAll(enc coding, body []byte) ([]byte, error) {
 
 // Each representation of a raw download has its own entity tag.
 func TestRawEntityTagsNameTheRepresentation(t *testing.T) {
-	t.Serial()
 	ctx := codedContext(t, nil)
 	tags := map[string]string{}
 	for name, tag := range map[string]string{
@@ -388,7 +375,6 @@ func TestRawEntityTagsNameTheRepresentation(t *testing.T) {
 // The client address is the entry that the outermost trusted proxy appended.
 // Anything to its left is text the client sent.
 func TestClientIPCountsTrustedProxiesFromTheRight(t *testing.T) {
-	t.Serial()
 	request := func(xff ...string) *http.Request {
 		r := httptest.NewRequest(http.MethodGet, "/file", nil)
 		r.RemoteAddr = "10.0.0.7:4711"

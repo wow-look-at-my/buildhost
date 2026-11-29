@@ -39,7 +39,11 @@ RUN set -eux; \
       "https://github.com/upx/upx/releases/download/v${UPX_VERSION}/upx-${UPX_VERSION}-${TARGETARCH}_linux.tar.xz"; \
     echo "$digest  /tmp/upx.tar.xz" | sha256sum -c -; \
     tar -xJf /tmp/upx.tar.xz -C /opt; \
-    install -m 0755 "/opt/upx-${UPX_VERSION}-${TARGETARCH}_linux/upx" /upx
+    install -m 0755 "/opt/upx-${UPX_VERSION}-${TARGETARCH}_linux/upx" /upx; \
+    mkdir /upx-licenses; \
+    cp "/opt/upx-${UPX_VERSION}-${TARGETARCH}_linux/COPYING" \
+       "/opt/upx-${UPX_VERSION}-${TARGETARCH}_linux/LICENSE" /upx-licenses/; \
+    chmod 0644 /upx-licenses/*
 
 FROM gcr.io/distroless/static-debian12:nonroot
 
@@ -61,6 +65,8 @@ COPY --from=dirs /tmpdir /tmp
 COPY --from=staged --chmod=755 /buildhost /usr/local/lib/buildhost/buildhost
 COPY --chmod=755 scripts/image-launcher.sh /usr/local/bin/buildhost
 COPY --from=upx --chmod=755 /upx /usr/local/lib/buildhost/upx
+# The GPL asks that a copy of the license goes with the program.
+COPY --from=upx /upx-licenses/ /usr/local/share/licenses/upx/
 COPY --from=dirs --chown=65532:65532 /data /var/lib/buildhost
 
 ENV BUILDHOST_DATA_DIR=/var/lib/buildhost

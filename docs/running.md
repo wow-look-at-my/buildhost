@@ -75,20 +75,24 @@ BUILDHOST_STORAGE_COMPRESS=false buildhost serve
 
 ## Scratch root and download-time compression
 
-Request-path scratch (binary stripping, packing, repackaging, site archives) and the compressed-response cache live under `TMPDIR` by default (`os.TempDir()`). A container's durable volume therefore holds only durable data. `BUILDHOST_TEMP_DIR` names another root. These settings are read at startup and take effect without a rebuild.
+Request-path scratch (binary stripping, packing, repackaging, site archives) and the cache of packed binaries and compressed responses live in the `buildhost` directory under `TMPDIR` by default. The server makes that directory for itself, mode 0700, so no other program's file is ever inside the root the janitor sweeps. A container's durable volume therefore holds only durable data. `BUILDHOST_TEMP_DIR` names another root, and the server then uses that directory as it is.
 
-- `BUILDHOST_TEMP_DIR` -- scratch root. Default: `TMPDIR`.
-- `BUILDHOST_TEMP_STALE_AGE` -- how old an orphaned scratch file or cache entry must be before the janitor reclaims it. Default `1h`.
-- `BUILDHOST_RECOMPRESS_CACHE_SIZE` -- size bound of the compressed-response cache. Default `512M`.
+- `BUILDHOST_TEMP_DIR` -- scratch root. Default: `<TMPDIR>/buildhost`. Read from the environment only, at startup. A root that cannot be created stops the server.
+- `BUILDHOST_TEMP_STALE_AGE` -- how old an orphaned scratch file or an unfinished cache entry must be before the janitor reclaims it. Default `1h`.
+- `BUILDHOST_RECOMPRESS_CACHE_SIZE` -- size bound of the cache. Default `512M`.
 - `BUILDHOST_RECOMPRESS_CACHE_ENTRIES` -- entry-count bound. Default `512`.
-- `BUILDHOST_RECOMPRESS_CACHE_KEEP` -- TTL of a cached variant. Default `1h`.
-- `BUILDHOST_RECOMPRESS_PER_IP` -- recompressions one client IP may start per window. Default `20`. `0` switches on-the-fly recompression off.
+- `BUILDHOST_RECOMPRESS_CACHE_KEEP` -- lifetime of a cached packed binary or variant. Default `168h`. An entry that expires costs a new pack.
+- `BUILDHOST_RECOMPRESS_PER_IP` -- packs and recompressions one client address may start per window. Default `20`. `0` switches both off.
 - `BUILDHOST_RECOMPRESS_WINDOW` -- length of that window. Default `1m`.
 - `BUILDHOST_RECOMPRESS_LOAD_CEILING` -- one-minute load average per CPU at which the allowance reaches zero. Default `1`. Zero means system load is not consulted.
+- `BUILDHOST_PACK_WAIT` -- how long a download waits for the packer. Default `30s`. After that the stripped binary is served with `Cache-Control: no-store`. The pack goes on. Keep it below the read timeout of the reverse proxy.
+- `BUILDHOST_PACK_TIMEOUT` -- how long one pack may run before the server stops it. Default `10m`.
+- `BUILDHOST_PACK_CONCURRENCY` -- packs that run at the same time. Default `2`. `0` turns packing off.
+- `BUILDHOST_TRUSTED_PROXY_HOPS` -- proxies in front of the server that append to `X-Forwarded-For`. Default `2`, for Cloudflare and the nginx of `deploy/docker-compose.yml`. The client address is that many entries from the right. `0` trusts no header. A value that is too high lets a client choose its own throttle key.
 
-A value that does not parse stops the server at startup instead of reverting to a default.
+A value that does not parse stops the server at startup instead of reverting to a default. Every setting above but `BUILDHOST_TEMP_DIR` and `BUILDHOST_UPX` can be saved on the dashboard's Settings page, and a save applies with no restart.
 
-Packing an identity download runs UPX as a separate program. The image ships it at `/usr/local/lib/buildhost/upx`. `BUILDHOST_UPX` names another packer, and `upx` on `PATH` is the last resort. With none of them the download is served stripped, and the server warns once at startup.
+Packing the raw download of an ELF runs UPX as a separate program. The image ships it at `/usr/local/lib/buildhost/upx`. `BUILDHOST_UPX` names another packer, and `upx` on `PATH` is the last resort. With none of them the download is served stripped, and the server warns once at startup.
 
 The load figure behind the ceiling is the host's one-minute load average per CPU. It is read from procfs, or from the host's own `sysctl` program where procfs is absent (a Cosmopolitan build runs on macOS too, and reports `cosmo` as its OS there).
 

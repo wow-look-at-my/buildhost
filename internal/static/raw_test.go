@@ -397,7 +397,6 @@ func TestNegotiate(t *testing.T) {
 	assert.Equal(t, codingIdentity, Negotiate("br;q=0"))
 }
 
-
 func requireStatus(t *testing.T, rec *httptest.ResponseRecorder) {
 	t.Helper()
 	require.Equal(t, http.StatusOK, rec.Code, "body: %s", rec.Body.String())

@@ -57,7 +57,7 @@ func TestPackShrinksAnELFAndRoundTrips(t *testing.T) {
 	p := New(dir)
 
 	dst := filepath.Join(t.TempDir(), "packed")
-	ok, err := p.Pack(context.Background(), src,dst)
+	ok, err := p.Pack(context.Background(), src, dst)
 	require.NoError(t, err)
 	require.True(t, ok, "a Go executable must be packable")
 
@@ -74,7 +74,7 @@ func TestPackShrinksAnELFAndRoundTrips(t *testing.T) {
 
 	// Downloads of an immutable URL are byte-identical.
 	again := filepath.Join(t.TempDir(), "packed-again")
-	ok, err = p.Pack(context.Background(), src,again)
+	ok, err = p.Pack(context.Background(), src, again)
 	require.NoError(t, err)
 	require.True(t, ok)
 	a, err := os.ReadFile(dst)
@@ -133,7 +133,7 @@ func TestPackWithoutAPacker(t *testing.T) {
 	assert.False(t, p.Available())
 	src := filepath.Join(t.TempDir(), "bin")
 	require.NoError(t, os.WriteFile(src, []byte("x"), 0o755))
-	ok, err := p.Pack(context.Background(), src,filepath.Join(t.TempDir(), "out"))
+	ok, err := p.Pack(context.Background(), src, filepath.Join(t.TempDir(), "out"))
 	assert.False(t, ok)
 	assert.ErrorIs(t, err, ErrUnavailable)
 }
@@ -193,7 +193,7 @@ func TestPackRefusesAMissingInput(t *testing.T) {
 	t.Serial()
 	requireUPX(t)
 	dir := t.TempDir()
-	ok, err := New(dir).Pack(context.Background(), filepath.Join(dir, "absent"),filepath.Join(dir, "out"))
+	ok, err := New(dir).Pack(context.Background(), filepath.Join(dir, "absent"), filepath.Join(dir, "out"))
 	assert.False(t, ok)
 	assert.Error(t, err)
 }

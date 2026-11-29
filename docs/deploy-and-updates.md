@@ -101,6 +101,10 @@ Binary stripping needs no tools in the image. It is implemented natively in Go (
 
 Packing is a separate program: the image ships the pinned UPX release at `/usr/local/lib/buildhost/upx`. The server runs it. UPX stays under its own GPL license because it is never linked into buildhost. `BUILDHOST_UPX` names a different packer. A host with none serves the stripped binary. The server reports the missing packer once at startup.
 
-The server writes its request-path scratch to `TMPDIR` (`/tmp` in the image), not to the data volume. That covers stripping, packing, repackaging, site archives and the compressed-response cache, and it is why a durable volume no longer grows with transient bytes. `/tmp` already has to be writable, because the APE trampoline unpacks itself there before the server starts. `read_only: true` therefore needs a `tmpfs: [/tmp]` beside it as well as the data volume, or `BUILDHOST_TEMP_DIR` pointed at one.
+The image carries the UPX license texts under `/usr/local/share/licenses/upx`, because it redistributes that program. `image-entrypoints.dats` asserts both.
+
+A download waits `BUILDHOST_PACK_WAIT` for the packer and no longer. Keep that below the proxy's read timeout. `deploy/nginx.conf` leaves nginx at its own default, which the default wait fits inside.
+
+The server writes its request-path scratch to its own `buildhost` directory under `TMPDIR` (`/tmp/buildhost` in the image), not to the data volume. That covers stripping, packing, repackaging, site archives and the cache of packed binaries and compressed responses. It is why a durable volume no longer grows with transient bytes. `/tmp` already has to be writable, because the APE trampoline unpacks itself there before the server starts. `read_only: true` therefore needs a `tmpfs: [/tmp]` beside it as well as the data volume, or `BUILDHOST_TEMP_DIR` pointed at one.
 
 Only durable state stays on the volume: the database, blobs, tap history, run files, the CI cache and the upload session spools under `BUILDHOST_DATA_DIR/tmp`. The startup janitor reclaims orphaned scratch there, including the multi-gigabyte backlog an earlier version left behind, and never touches the spools.
