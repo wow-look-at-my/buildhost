@@ -28,7 +28,7 @@ A private project never appears in the public tap. Tap the **authenticated tap**
 
 The token goes in your git config, as an HTTP Basic `Authorization` header scoped to the authenticated tap's URL. The username is ignored, and `x` is the convention. Do not put the token in the tap URL. git then reports a redirect on every fetch. Homebrew answers that by rewriting the tap's remote without the token.
 
-An artifact download authenticates separately, through `HOMEBREW_BUILDHOST_TOKEN`. A private formula reads that at install time. The token is never written into the tap.
+That header also authenticates the artifact downloads. A private formula's download strategy asks git for the header it sends to the authenticated tap, and sends it with the download. The token is never written into the tap. `HOMEBREW_BUILDHOST_TOKEN`, when you export it, takes precedence over the git config. Homebrew passes only `HOMEBREW_` variables to a formula, which is why a plain `BUILDHOST_TOKEN` cannot reach it.
 
 The example below uses a private project named `myrepo/myapp`, the only project under `myrepo`. Under the rule above it installs as `myrepo`. The installed command keeps the binary's own name, `myapp`:
 
@@ -37,7 +37,6 @@ brew trust "https://brew.pazer.build/private/tap.git"
 git config --global "http.https://brew.pazer.build/private/.extraHeader" "Authorization: Basic $(printf 'x:%s' "$TOKEN" | base64 | tr -d '\n')"
 brew tap --custom-remote pazer/build "https://brew.pazer.build/private/tap.git"
 brew update-reset "$(brew --repository pazer/build)"
-export HOMEBREW_BUILDHOST_TOKEN="$TOKEN"
 brew install pazer/build/myrepo
 ```
 
@@ -53,11 +52,11 @@ brew version-install pazer/build/go-toolchain@1.0.0
 
 Homebrew copies that release's formula out of the tap history into a personal `<user>/versions` tap, as `<formula>@<version>`, and installs it from there. A pinned version is keg-only, so it installs beside the latest one without a link conflict. Run it from `$(brew --prefix go-toolchain@1.0.0)/bin/go-toolchain`, or `brew link --force` it after `brew unlink go-toolchain`. When the version asked for is the latest one, `brew version-install` installs the ordinary formula instead.
 
-A private project works the same way through the authenticated tap, with `HOMEBREW_BUILDHOST_TOKEN` set as above. A release appears in the history once buildhost hashed its download. A background worker does that at start and when a tap refresh finds a release it lacks.
+A private project works the same way through the authenticated tap, with the git config header set as above. A release appears in the history once buildhost hashed its download. A background worker does that at start and when a tap refresh finds a release it lacks.
 
 ## Dependencies on other buildhost projects (depends)
 
-A project that declares `depends` (see the APT page) gets a `depends_on "pazer/build/<formula>"` line in its formula for each dependency. `brew install pazer/build/api-cli` then installs `pazer/build/ascii-timeline` first. The name carries the tap, because brew resolves a bare name against homebrew-core first. So the formulas assume the tap name `pazer/build` that every install command here uses. A private dependency needs the authenticated tap and `HOMEBREW_BUILDHOST_TOKEN`. The public tap does not list it, so brew stops with "No available formula".
+A project that declares `depends` (see the APT page) gets a `depends_on "pazer/build/<formula>"` line in its formula for each dependency. `brew install pazer/build/api-cli` then installs `pazer/build/ascii-timeline` first. The name carries the tap, because brew resolves a bare name against homebrew-core first. So the formulas assume the tap name `pazer/build` that every install command here uses. A private dependency needs the authenticated tap. The public tap does not list it, so brew stops with "No available formula".
 
 ## Background services (create_service)
 
