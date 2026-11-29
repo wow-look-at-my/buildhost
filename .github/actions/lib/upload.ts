@@ -87,31 +87,51 @@ export async function putFile(send: Send, core: Core, opts: PutFileOptions): Pro
 		return send('PUT', opts.urlPath, part(opts.body, 0, size), opts.headers);
 	}
 
-	const id = await createSession(send);
-	try {
-		await sendChunks(send, core, id, opts.body, size, chunkSize);
-		const sep = opts.urlPath.includes('?') ? '&' : '?';
-		const finalize = `${opts.urlPath}${sep}upload_session=${encodeURIComponent(id)}&upload_sha256=${opts.body.sha256}`;
-		let resp = await send('PUT', finalize, null, opts.headers);
-		// A proxy can send a finalize again while the first one still runs. The
-		// second one finds the session busy, and the first one decides the result.
-		while (resp.status === 409 && resp.text.includes('upload session busy')) {
-			core.warning(`upload session ${id} is busy with another finalize; asking again`);
-			await new Promise((r) => setTimeout(r, 2000));
-			resp = await send('PUT', finalize, null, opts.headers);
-		}
-		// A hash reference registers what that finalize registered.
-		if (resp.status === 404) {
-			resp = await send('PUT', `${opts.urlPath}${sep}upload_sha256=${opts.body.sha256}`, null, opts.headers);
-		}
-		if (resp.status < 200 || resp.status >= 300) {
+	// The server holds a session in memory, so a restart of the server loses it.
+	// The body then goes again from its first byte, in a new session.
+	for (;;) {
+		const id = await createSession(send);
+		try {
+			await sendChunks(send, core, id, opts.body, size, chunkSize);
+			const resp = await finalizeSession(send, core, id, opts);
+			if (resp.status < 200 || resp.status >= 300) {
+				await abortSession(send, id);
+			}
+			return resp;
+		} catch (e) {
 			await abortSession(send, id);
+			if (!(e instanceof SessionLost)) throw e;
+			core.warning(`upload session ${id} is gone from the server; sending the body again in a new session`);
+			await new Promise((r) => setTimeout(r, timing.restartPauseMs));
 		}
-		return resp;
-	} catch (e) {
-		await abortSession(send, id);
-		throw e;
 	}
+}
+
+/** The pause before a lost upload starts again. A test shortens it. */
+export const timing = { restartPauseMs: 2000 };
+
+/** The server answered that it holds no such session. */
+class SessionLost extends Error {}
+
+async function finalizeSession(send: Send, core: Core, id: string, opts: PutFileOptions): Promise<Response> {
+	const sep = opts.urlPath.includes('?') ? '&' : '?';
+	const finalize = `${opts.urlPath}${sep}upload_session=${encodeURIComponent(id)}&upload_sha256=${opts.body.sha256}`;
+	let resp = await send('PUT', finalize, null, opts.headers);
+	// A proxy can send a finalize again while the first one still runs. The
+	// second one finds the session busy, and the first one decides the result.
+	while (resp.status === 409 && resp.text.includes('upload session busy')) {
+		core.warning(`upload session ${id} is busy with another finalize; asking again`);
+		await new Promise((r) => setTimeout(r, 2000));
+		resp = await send('PUT', finalize, null, opts.headers);
+	}
+	if (resp.status !== 404) return resp;
+	// A hash reference registers what that finalize registered.
+	const byHash = await send('PUT', `${opts.urlPath}${sep}upload_sha256=${opts.body.sha256}`, null, opts.headers);
+	if (byHash.status !== 404) return byHash;
+	// No finalize stored the body. A session that is gone took the body with it.
+	const status = await send('GET', `/api/v1/uploads/${encodeURIComponent(id)}`);
+	if (status.status === 404) throw new SessionLost(`upload session ${id} not found at finalize`);
+	return byHash;
 }
 
 async function createSession(send: Send): Promise<string> {
@@ -169,11 +189,13 @@ async function appendChunk(send: Send, id: string, offset: number, chunk: Buffer
 	if (resp.status >= 500 || resp.status === 0) {
 		return sessionSize(send, id);
 	}
+	if (resp.status === 404) throw new SessionLost(`upload chunk at ${offset}: ${resp.text}`);
 	throw new Error(`upload chunk at ${offset} failed (${resp.status}): ${resp.text}`);
 }
 
 async function sessionSize(send: Send, id: string): Promise<number> {
 	const resp = await send('GET', `/api/v1/uploads/${encodeURIComponent(id)}`);
+	if (resp.status === 404) throw new SessionLost(`read upload session ${id}: ${resp.text}`);
 	if (resp.status !== 200) {
 		throw new Error(`read upload session ${id} failed (${resp.status}): ${resp.text}`);
 	}
