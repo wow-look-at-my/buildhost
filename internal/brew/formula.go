@@ -171,7 +171,7 @@ func (h *Handler) tarGZSHA256(ctx context.Context, project db.Project, release d
 	// Every lineage's refresh and the background filler want the same digest of a new release at once.
 	key := fmt.Sprintf("%d\x00%s", a.ID, a.CacheFormat(string(repackage.FormatTarGZ)))
 	res := h.digests.Do(key, func() digestOutcome {
-		sum, err := h.generateTarGZSHA256(context.WithoutCancel(ctx), project, release, a, baseURL)
+		sum, err := tarGZGenerate(h, context.WithoutCancel(ctx), project, release, a, baseURL)
 		return digestOutcome{sum: sum, err: err}
 	})
 	return res.sum, res.err
@@ -181,6 +181,9 @@ type digestOutcome struct {
 	sum string
 	err error
 }
+
+// tarGZGenerate builds one tar.gz digest. A test swaps it to control how long a digest takes.
+var tarGZGenerate = (*Handler).generateTarGZSHA256
 
 // generateTarGZSHA256 builds the tar.gz, hashes it and stores the digest.
 func (h *Handler) generateTarGZSHA256(ctx context.Context, project db.Project, release db.Release, a db.PlatformArtifact, baseURL string) (string, error) {
