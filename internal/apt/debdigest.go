@@ -31,7 +31,7 @@ func (h *Handler) debDigest(ctx context.Context, project *db.Project, release *d
 
 	// Concurrent index requests share one generation.
 	key := fmt.Sprintf("%d\x00%s\x00%s", a.ID, cacheFormat, fp)
-	res := h.digests.do(key, func() digestResult {
+	res := h.digests.Do(key, func() digestResult {
 		size, sum, err := h.generateDebDigest(context.WithoutCancel(ctx), project, release, a, baseURL, cacheFormat, fp)
 		return digestResult{size: size, sum: sum, err: err}
 	})

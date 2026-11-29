@@ -9,6 +9,7 @@ import (
 
 	"github.com/wow-look-at-my/buildhost/internal/auth"
 	"github.com/wow-look-at-my/buildhost/internal/db"
+	"github.com/wow-look-at-my/buildhost/internal/flight"
 	"github.com/wow-look-at-my/buildhost/internal/repackage"
 	"github.com/wow-look-at-my/buildhost/internal/scratch"
 	"github.com/wow-look-at-my/buildhost/internal/storage"
@@ -64,7 +65,13 @@ type Handler struct {
 	Gen    *repackage.Generator
 	Signer *Signer
 
-	digests digestFlights
+	digests flight.Group[digestResult]
+}
+
+type digestResult struct {
+	size int64
+	sum  string
+	err  error
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
