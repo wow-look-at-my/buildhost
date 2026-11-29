@@ -64,7 +64,14 @@ func TestDeb_NeedsNoScratchSpace(t *testing.T) {
 	entries := tarGzEntries(t, members["data.tar.gz"])
 	assert.Equal(t, string(payload), entries["./usr/lib/go-toolchain/go-toolchain"])
 	assert.Contains(t, entries, "./usr/bin/go-toolchain", "an APE still gets its launcher")
-	assert.Equal(t, buildDeb(t, payload, db.KindBinary, "go-toolchain"), blob, "two passes build the same bytes as one seekable reader")
+	seekable := twoPassInput(payload, payload, missing)
+	seekable.Reader = bytes.NewReader(payload)
+	seekable.Reopen = nil
+	one, err := (&Deb{}).Repackage(context.Background(), seekable)
+	require.NoError(t, err)
+	want, err := io.ReadAll(one.Reader)
+	require.NoError(t, err)
+	assert.Equal(t, want, blob, "readers that return other chunk sizes build the same bytes")
 }
 
 // A second pass that compresses to another length cannot be sent under the

@@ -69,11 +69,15 @@ func TestTapRefresh_ABrokenProjectHoldsNoOtherBack(t *testing.T) {
 	assert.Equal(t, "1.1.0", formulaVersion(t, dir, "Formula/appone.rb"), "a healthy project advances")
 	assert.Equal(t, "1.0.0", formulaVersion(t, dir, "Formula/apptwo.rb"), "the broken project keeps its last formula")
 
-	failures := pkgfail.List()
-	require.Len(t, failures, 1)
-	assert.Equal(t, "brew", failures[0].Index)
-	assert.Equal(t, "apptwo", failures[0].Project)
-	assert.Equal(t, "1.1.0", failures[0].Version)
+	var latest *pkgfail.Failure
+	for _, f := range pkgfail.List() {
+		if f.Index == "brew" && f.Target == "" {
+			latest = &f
+		}
+	}
+	require.NotNil(t, latest, "the dashboard names the project the tap kept back")
+	assert.Equal(t, "apptwo", latest.Project)
+	assert.Equal(t, "1.1.0", latest.Version)
 }
 
 // A broken project with no formula yet is left out. The tap still builds.

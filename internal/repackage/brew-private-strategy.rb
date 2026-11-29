@@ -3,9 +3,8 @@
 # when that is set, as the Authorization header of the download request.
 # buildhost redirects a private download with a short-lived signed token in the
 # Location, so the followed redirect needs no header.
+require "uri"
 unless defined?(BuildhostCurlDownloadStrategy)
-  require "uri"
-
   class BuildhostCurlDownloadStrategy < CurlDownloadStrategy
     def initialize(url, name, version, **meta)
       @buildhost_tap = BuildhostCurlDownloadStrategy.tap_url(url)
