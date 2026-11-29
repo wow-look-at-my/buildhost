@@ -1,6 +1,7 @@
 package uploadclient
 
 import (
+	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
@@ -22,6 +23,7 @@ import (
 
 func init() {
 	RetryBaseDelay = time.Millisecond
+	SessionRestartDelay = time.Millisecond
 }
 
 type mockServer struct {
@@ -40,6 +42,15 @@ type mockServer struct {
 	brokenAppends bool
 
 	disableSessions bool
+
+	// restartAfterAppends makes the server forget every session once, after that many committed appends.
+	restartAfterAppends int
+	// restartAtFinalize makes the server forget every session once, when the first finalize arrives.
+	restartAtFinalize bool
+	// missingTarget makes the upload endpoint a later answer and keep the session.
+	missingTarget bool
+	appends       int
+	restarted     bool
 
 	sessionCalls int // POST /api/v1/uploads count
 
@@ -119,6 +130,11 @@ func (m *mockServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			json.NewEncoder(w).Encode(map[string]any{"id": id, "size": len(m.sessions[id])})
+			m.appends++
+			if !m.restarted && m.restartAfterAppends == m.appends {
+				m.restarted = true
+				clear(m.sessions)
+			}
 		}
 
 	default:
@@ -130,6 +146,14 @@ func (m *mockServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		m.capturedCT = r.Header.Get("Content-Type")
 		m.capturedHdr = r.Header.Clone()
+		if m.restartAtFinalize && !m.restarted {
+			m.restarted = true
+			clear(m.sessions)
+		}
+		if m.missingTarget {
+			http.NotFound(w, r)
+			return
+		}
 		if id := q.Get("upload_session"); id != "" {
 			buf, ok := m.sessions[id]
 			if !ok {
@@ -208,6 +232,56 @@ func TestChunkedResumesAfterLostResponse(t *testing.T) {
 	require.Equal(t, http.StatusCreated, resp.StatusCode)
 
 	assert.Equal(t, data, m.captured, "client recovered the committed size and resumed")
+}
+
+func TestChunkedStartsAgainAfterTheServerForgetsTheSession(t *testing.T) {
+	t.Serial()
+	m, ts := newMockServer(t)
+	path, data := tempFile(t, 50)
+	m.restartAfterAppends = 3
+
+	var out bytes.Buffer
+	u := &Uploader{Server: ts.URL, Token: "tok", ChunkSize: 8, Stdout: &out}
+	resp, err := u.Upload("PUT", ts.URL+"/target?kind=binary", nil, path)
+	require.NoError(t, err)
+	resp.Body.Close()
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+
+	assert.Equal(t, data, m.captured, "the second session carried the whole file")
+	assert.Equal(t, 2, m.sessionCalls, "the file went again in a second session")
+	assert.Equal(t, "sess-2", m.capturedQuery["upload_session"])
+	assert.Contains(t, out.String(), "is gone from the server", "the restart is named")
+}
+
+func TestChunkedStartsAgainWhenTheSessionIsGoneAtFinalize(t *testing.T) {
+	t.Serial()
+	m, ts := newMockServer(t)
+	path, data := tempFile(t, 50)
+	m.restartAtFinalize = true
+
+	u := &Uploader{Server: ts.URL, Token: "tok", ChunkSize: 8}
+	resp, err := u.Upload("PUT", ts.URL+"/target", nil, path)
+	require.NoError(t, err)
+	resp.Body.Close()
+	require.Equal(t, http.StatusCreated, resp.StatusCode)
+
+	assert.Equal(t, data, m.captured, "the second session carried the whole file")
+	assert.Equal(t, 2, m.sessionCalls, "the file went again in a second session")
+}
+
+func TestMissingTargetIsReturnedAndNotSentAgain(t *testing.T) {
+	t.Serial()
+	m, ts := newMockServer(t)
+	path, _ := tempFile(t, 50)
+	m.missingTarget = true
+
+	u := &Uploader{Server: ts.URL, Token: "tok", ChunkSize: 8}
+	resp, err := u.Upload("PUT", ts.URL+"/target", nil, path)
+	require.NoError(t, err)
+	resp.Body.Close()
+
+	assert.Equal(t, http.StatusNotFound, resp.StatusCode)
+	assert.Equal(t, 1, m.sessionCalls, "a single session")
 }
 
 func TestChunkSizeDisabledForcesDirect(t *testing.T) {
