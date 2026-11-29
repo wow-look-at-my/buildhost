@@ -4,6 +4,7 @@ package elffixture
 
 import (
 	"fmt"
+	"github.com/wow-look-at-my/go-containers/set"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -72,7 +73,7 @@ func goCommands() []string {
 		name = "go.exe"
 	}
 	var found []string
-	seen := map[string]bool{}
+	seen := set.New[string]()
 	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
 		if dir == "" {
 			continue
@@ -83,10 +84,10 @@ func goCommands() []string {
 			continue
 		}
 		if real, err := filepath.EvalSymlinks(path); err == nil {
-			if seen[real] {
+			if seen.Contains(real) {
 				continue
 			}
-			seen[real] = true
+			seen.Add(real)
 		}
 		found = append(found, path)
 	}
