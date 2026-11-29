@@ -69,6 +69,11 @@ func recoveryMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		defer func() {
 			if err := recover(); err != nil {
+				// A handler aborts a response that failed after its first byte.
+				// net/http then closes the connection, which is the only signal the client gets.
+				if err == http.ErrAbortHandler {
+					panic(err)
+				}
 				span := trace.SpanFromContext(r.Context())
 				span.RecordError(fmt.Errorf("panic: %v", err))
 				span.SetStatus(codes.Error, fmt.Sprintf("panic: %v", err))
