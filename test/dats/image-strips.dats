@@ -109,6 +109,12 @@ tests:
 		curl -fsSL -D br-headers.txt -o br.bin -H 'Accept-Encoding: br' "$STATIC/file?$QUERY&fmt=raw"
 		test "$(tr -d '\r' < br-headers.txt | sed -n 's/^[Cc]ontent-[Ee]ncoding: *//p')" = "br"
 		test "$(wc -c < br.bin)" -lt "$(wc -c < identity.bin)"
+		# A CDN keeps one object for the URL. A zstd client must therefore get the
+		# packed payload too, and never the stored upload.
+		curl -fsSL -D z-headers.txt -o z.bin -H 'Accept-Encoding: zstd' "$STATIC/file?$QUERY&fmt=raw"
+		test "$(tr -d '\r' < z-headers.txt | sed -n 's/^[Cc]ontent-[Ee]ncoding: *//p')" = "zstd"
+		zstd -dc z.bin > z-decoded.bin
+		cmp identity.bin z-decoded.bin
 		echo "codings-agree"
 	  outputs:
 		stdout:
@@ -176,6 +182,9 @@ tests:
 		curl -fsSL -o ape2.bin "$STATIC/file?$APE_QUERY&fmt=raw"
 		cmp "$APE" ape1.bin
 		cmp ape1.bin ape2.bin
+		# An APE is its own payload, so a zstd client gets the stored stream.
+		curl -fsSL -o ape.zst -H 'Accept-Encoding: zstd' "$STATIC/file?$APE_QUERY&fmt=raw"
+		zstd -dc ape.zst | cmp "$APE" -
 		echo "ape-verbatim"
 	  outputs:
 		stdout:
