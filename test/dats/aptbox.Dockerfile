@@ -18,10 +18,12 @@ FROM ubuntu:24.04
 # that tests buildhost. So the build tries a mirror when the archive does not
 # answer. apt checks each index against the Ubuntu keys in the image, so a
 # mirror cannot change a package. The sources stay on the host that answered,
-# because the suite installs dependencies from them later.
+# because the suite installs dependencies from them later. Error-Mode=any is
+# what makes an index that did not download fail the update: the default is a
+# warning and exit 0.
 RUN set -eu; \
 	base() { \
-		apt-get update -o Acquire::http::Timeout=20 -o Acquire::Retries=0 \
+		apt-get update -o APT::Update::Error-Mode=any -o Acquire::http::Timeout=20 -o Acquire::Retries=0 \
 		&& apt-get install -y --no-install-recommends \
 			ca-certificates \
 			curl \
