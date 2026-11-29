@@ -188,7 +188,7 @@ func streamDebData(w io.Writer, r io.Reader, name string, size, mode int64, pre,
 	if err := tw.WriteHeader(&tar.Header{Name: name, Size: size, Mode: mode}); err != nil {
 		return fmt.Errorf("write data tar header: %w", err)
 	}
-	if _, err := io.Copy(tw, r); err != nil {
+	if err := copyInChunks(tw, r); err != nil {
 		return fmt.Errorf("write data: %w", err)
 	}
 	for _, e := range extra {
@@ -205,6 +205,33 @@ func streamDebData(w io.Writer, r io.Reader, name string, size, mode int64, pre,
 		return err
 	}
 	return gw.Close()
+}
+
+// DebLayoutVersion names the byte layout of a generated deb.
+const DebLayoutVersion = "fixed-chunks-1"
+
+// debChunk is the size of each write the data member's compressor sees.
+const debChunk = 32 << 10
+
+// copyInChunks copies r to w in writes of exactly debChunk bytes, and a
+// shorter last one. The gzip output depends on how its input is cut into
+// writes, and both passes read the artifact through different readers.
+func copyInChunks(w io.Writer, r io.Reader) error {
+	buf := make([]byte, debChunk)
+	for {
+		n, err := io.ReadFull(r, buf)
+		if n > 0 {
+			if _, werr := w.Write(buf[:n]); werr != nil {
+				return werr
+			}
+		}
+		if err == io.EOF || err == io.ErrUnexpectedEOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+	}
 }
 
 // countingWriter discards its input and counts it.

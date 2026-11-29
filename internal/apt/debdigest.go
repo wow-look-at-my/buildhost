@@ -84,7 +84,7 @@ func debDigestFingerprint(project *db.Project, a *db.Artifact) string {
 	withService := project.CreateService && a.Kind == db.KindBinary
 	hsh := sha256.New()
 	// repackage.TransformVersion is part of the fingerprint because the deb's payload is the artifact AFTER download-time transformation.
-	inputs := []string{project.Name, project.Description, project.Homepage, fmt.Sprintf("service=%t", withService), repackage.TransformVersion}
+	inputs := []string{project.Name, project.Description, project.Homepage, fmt.Sprintf("service=%t", withService), repackage.TransformVersion, repackage.DebLayoutVersion}
 	// Only a set value joins the inputs, so a project with no Depends keeps its cached digest.
 	if project.AptDepends != "" {
 		inputs = append(inputs, "depends="+project.AptDepends)
