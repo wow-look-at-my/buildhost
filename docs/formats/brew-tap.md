@@ -138,7 +138,15 @@ One project never holds the others back. A project whose latest formula fails to
 
 `TestTapRefresh_ABrokenProjectHoldsNoOtherBack` guards it.
 
-Every lineage's refresh and the background filler want the tar.gz digests of a new release at the same moment. They share one generation per artifact and platform slot (`internal/flight`), which runs past the request that started it. A refresh after a publish therefore costs one tar.gz build of the new release, not one per lineage.
+A refresh never builds a digest. It renders each latest formula from cached digests (`formulaTap`). A project whose latest release has no digest yet gets a latest-digest job (`latest.go`), and the refresh waits at most `tapDigestWait` for those jobs. A digest that lands in that time is in this refresh. A slower one keeps its project's last formula, and every other project advances at once. When the job lands it marks the live lineages stale, so the next request names the new release.
+
+One project that publishes a large artifact every minute therefore never holds another project back. `TestTapRefresh_ASlowDigestHoldsNoOtherProjectBack` guards it.
+
+There is one job per project. A newer release supersedes the release its job builds: the job cancels the build in progress. The job starts on the newest one. A project that publishes faster than its digest builds still lands on its newest release rather than working through a queue. At most `latestDigestSlots` jobs build at once. A slow project holds one slot and the next project builds in another.
+
+A job that fails is logged and shown on the admin dashboard. The next refresh starts it again. `TestTapRefresh_ANewerReleaseSupersedesAnUnfinishedDigest` guards it. The history never queues a project's latest release on the background filler, because the job owns it.
+
+The tar.gz names no platform: its entry is the project name, so every platform slot of an APE has the same bytes. One build serves every slot. It writes the slot's row and the artifact's unsuffixed `tar.gz` row, and a slot with no row of its own reads the unsuffixed one. `TestTapRefresh_AnAPEIsHashedOnceForAllItsPlatforms` guards it. Concurrent builds of one artifact for the filler and the single-formula route share one generation (`internal/flight`).
 
 When the filler drains, it marks every live lineage stale rather than dropping it, so the next request refreshes. The entry keeps the error of its last refresh: a lineage whose refresh fails keeps answering that error. This happens while the next refresh runs, and never falls back to its old tip in silence. `TestTapLineage_StaleMarkKeepsTheLastError` guards it.
 

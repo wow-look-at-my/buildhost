@@ -118,6 +118,7 @@ type Handler struct {
 	fillWG      sync.WaitGroup
 
 	digests flight.Group[digestOutcome]
+	latest  latestDigests
 }
 
 func (h *Handler) ServeFormula(w http.ResponseWriter, r *http.Request) {

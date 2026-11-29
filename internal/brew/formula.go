@@ -31,6 +31,8 @@ const (
 	formulaVersionedCached
 	// formulaHistory is a past release's unversioned formula for the tap history.
 	formulaHistory
+	// formulaTap is the latest formula a tap refresh renders from cached digests; a missing one returns errDigestPending.
+	formulaTap
 )
 
 var errDigestPending = errors.New("tar.gz digest not cached yet")
@@ -93,6 +95,12 @@ func (h *Handler) formulaForRelease(ctx context.Context, project db.Project, rel
 			sum, err = h.cachedTarGZSHA256(ctx, a)
 			if errors.Is(err, errDigestPending) {
 				h.queueDigestFill(project, release, a, baseURL)
+				pending = true
+				continue
+			}
+		case formulaTap:
+			sum, err = h.cachedTarGZSHA256(ctx, a)
+			if errors.Is(err, errDigestPending) {
 				pending = true
 				continue
 			}
@@ -168,9 +176,12 @@ func (h *Handler) tarGZSHA256(ctx context.Context, project db.Project, release d
 	if !errors.Is(err, errDigestPending) {
 		return cached, err
 	}
-	// Every lineage's refresh and the background filler want the same digest of a new release at once.
-	key := fmt.Sprintf("%d\x00%s", a.ID, a.CacheFormat(string(repackage.FormatTarGZ)))
-	res := h.digests.Do(key, func() digestOutcome {
+	// Every caller that wants the digest of one artifact shares one build. The
+	// platform slots of an APE share it too: their tar.gz bytes are the same.
+	res := h.digests.Do(fmt.Sprintf("%d", a.ID), func() digestOutcome {
+		if sum, err := h.cachedTarGZSHA256(ctx, a); !errors.Is(err, errDigestPending) {
+			return digestOutcome{sum: sum, err: err}
+		}
 		sum, err := tarGZGenerate(h, context.WithoutCancel(ctx), project, release, a, baseURL)
 		return digestOutcome{sum: sum, err: err}
 	})
@@ -192,7 +203,8 @@ func (h *Handler) generateTarGZSHA256(ctx context.Context, project db.Project, r
 		return "", err
 	}
 	hsh := sha256.New()
-	size, err := io.Copy(hsh, tgz.Reader)
+	// A cancelled context stops the hash. Closing the reader stops the build behind it.
+	size, err := io.Copy(hsh, ctxReader{ctx, tgz.Reader})
 	tgz.Reader.Close()
 	if err != nil {
 		return "", err
@@ -204,26 +216,53 @@ func (h *Handler) generateTarGZSHA256(ctx context.Context, project db.Project, r
 	if merr != nil {
 		return sum, nil
 	}
-	if err := h.DB.CreatePackagedArtifact(ctx, a.ID, a.CacheFormat(string(repackage.FormatTarGZ)), a.StorageKey, size, sum, tgz.Filename, string(metaJSON)); err != nil {
-		slog.Warn("cache tar.gz digest", "artifact_id", a.ID, "err", err)
+	// The tar.gz names no platform, so every platform slot of the artifact has these bytes.
+	formats := []string{a.CacheFormat(string(repackage.FormatTarGZ))}
+	if a.CacheSuffix != "" {
+		formats = append(formats, string(repackage.FormatTarGZ))
+	}
+	for _, format := range formats {
+		if err := h.DB.CreatePackagedArtifact(ctx, a.ID, format, a.StorageKey, size, sum, tgz.Filename, string(metaJSON)); err != nil {
+			slog.Warn("cache tar.gz digest", "artifact_id", a.ID, "err", err)
+		}
 	}
 	return sum, nil
 }
 
+// ctxReader stops a read once ctx ends.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
+}
+
 // cachedTarGZSHA256 returns the cached digest tarGZSHA256 would compute, or
-// errDigestPending when there is none for the current TransformVersion.
+// errDigestPending when there is none for the current TransformVersion. A
+// platform slot with no row of its own takes the artifact's unsuffixed row.
 func (h *Handler) cachedTarGZSHA256(ctx context.Context, a db.PlatformArtifact) (string, error) {
-	_, _, cached, _, metadata, err := h.DB.GetPackagedArtifact(ctx, a.ID, a.CacheFormat(string(repackage.FormatTarGZ)))
-	if errors.Is(err, db.ErrNotFound) {
-		return "", errDigestPending
+	formats := []string{a.CacheFormat(string(repackage.FormatTarGZ))}
+	if a.CacheSuffix != "" {
+		formats = append(formats, string(repackage.FormatTarGZ))
 	}
-	if err != nil {
-		return "", err
+	for _, format := range formats {
+		_, _, cached, _, metadata, err := h.DB.GetPackagedArtifact(ctx, a.ID, format)
+		if errors.Is(err, db.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if tarGZMetadataTransform(metadata) == repackage.TransformVersion {
+			return cached, nil
+		}
 	}
-	if tarGZMetadataTransform(metadata) != repackage.TransformVersion {
-		return "", errDigestPending
-	}
-	return cached, nil
+	return "", errDigestPending
 }
 
 type digestFill struct {
