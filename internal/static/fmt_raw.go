@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"strings"
 
 	"github.com/wow-look-at-my/buildhost/internal/pack"
 	"github.com/wow-look-at-my/buildhost/internal/recompress"
@@ -79,7 +80,9 @@ func (f *rawFmt) Serve(w http.ResponseWriter, r *http.Request, ctx ServeContext)
 		return serveUpload(w, r, ctx, enc)
 	case payloadDegraded:
 		// The packed binary is the payload of this URL. This stand-in must not take its place in a cache.
-		w.Header().Set("Cache-Control", "no-store")
+		if !strings.Contains(w.Header().Get("Cache-Control"), "no-store") {
+			w.Header().Set("Cache-Control", "no-store")
+		}
 		return sendIdentity(w, ctx, variantStripped, p.f, p.size)
 	}
 	if enc == codingIdentity {
