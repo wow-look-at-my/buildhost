@@ -10,7 +10,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as pathMod from 'node:path';
 import * as crypto from 'node:crypto';
-import { putFile, directLimit, DefaultDirectLimit } from '../../.github/actions/lib/upload.ts';
+import { putFile, directLimit, DefaultDirectLimit, timing } from '../../.github/actions/lib/upload.ts';
+
+timing.restartPauseMs = 1;
 
 type Req = { method: string; url: string; headers: Record<string, string>; body: Buffer };
 
@@ -23,6 +25,10 @@ interface ServerOptions {
 	finalizeStatus?: number;
 	/** Finalizes that answer busy before another finalize consumes the session. */
 	busyFinalizes?: number;
+	/** The server restarts once, after this many accepted PATCHes, and forgets every session. */
+	restartAfterPatches?: number;
+	/** The server restarts once, when the first finalize arrives, and forgets every session. */
+	restartAtFinalize?: boolean;
 }
 
 interface Harness {
@@ -40,6 +46,7 @@ async function start(opts: ServerOptions): Promise<Harness> {
 	let patches = 0;
 	let nextID = 0;
 	let busy = 0;
+	let restarted = false;
 
 	const server = http.createServer((req, res) => {
 		const chunks: Buffer[] = [];
@@ -79,10 +86,17 @@ async function start(opts: ServerOptions): Promise<Harness> {
 				const kept = t && t.nth === patches ? body.subarray(0, t.keep) : body;
 				spools.set(id, Buffer.concat([spool, kept]));
 				json(200, { size: spool.length + kept.length });
+				if (!restarted && opts.restartAfterPatches === patches) { restarted = true; spools.clear(); }
 				return;
 			}
 			// Anything else is the artifact endpoint the publish would call.
 			const sid = new URL(url, 'http://x').searchParams.get('upload_session');
+			if (opts.restartAtFinalize && !restarted) { restarted = true; spools.clear(); }
+			// A server that forgot the session holds no body for it, by session or by hash.
+			if (opts.restartAtFinalize && (sid ? !spools.has(sid) : finalized === null)) {
+				json(404, { error: sid ? 'upload session not found' : 'no such blob' });
+				return;
+			}
 			if (opts.busyFinalizes !== undefined && sid) {
 				if (busy < opts.busyFinalizes) { busy++; json(409, { error: 'upload session busy' }); return; }
 				spools.delete(sid);
@@ -221,6 +235,50 @@ async function main(): Promise<void> {
 		assert.strictEqual(q.get('upload_sha256'), f.sum);
 		assert.strictEqual(q.get('kind'), 'binary', 'the original query survives');
 		assert.ok(warnings.some((w) => w.includes('busy with another finalize')), 'the wait is named');
+		await h.close();
+	}
+
+	// --- a session the server forgot between chunks starts again ------------
+
+	{
+		const h = await start({ maxDirect: 1000, restartAfterPatches: 2 });
+		const f = writeFixture('restart_linux_amd64', 5000);
+		warnings.length = 0;
+		const r = await putFile(h.send, core, { urlPath: '/api/v1/a?kind=binary', body: f.body, chunkSize: 1024 });
+		assert.strictEqual(r.status, 201, 'the upload ends in the stored artifact');
+		assert.strictEqual(h.requests.filter((q) => q.method === 'POST').length, 2, 'the body goes again in a second session');
+		const sid = new URL(h.finalized!.url, 'http://x').searchParams.get('upload_session')!;
+		assert.ok(h.spools.get(sid)!.equals(f.bytes), 'the second session holds the whole file');
+		const offsets = h.requests.filter((q) => q.method === 'PATCH')
+			.map((q) => new URL(q.url, 'http://x').searchParams.get('offset'));
+		assert.deepStrictEqual(offsets, ['0', '1024', '2048', '0', '1024', '2048', '3072', '4096'], 'the second session starts at the first byte');
+		assert.ok(warnings.some((w) => w.includes('is gone from the server')), 'the restart is named');
+		await h.close();
+	}
+
+	// --- a session the server forgot before the finalize starts again -------
+
+	{
+		const h = await start({ maxDirect: 1000, restartAtFinalize: true });
+		const f = writeFixture('restart_finalize_linux_amd64', 3000);
+		warnings.length = 0;
+		const r = await putFile(h.send, core, { urlPath: '/api/v1/a', body: f.body, chunkSize: 1024 });
+		assert.strictEqual(r.status, 201, 'the upload ends in the stored artifact');
+		assert.strictEqual(h.requests.filter((q) => q.method === 'POST').length, 2, 'the body goes again in a second session');
+		const sid = new URL(h.finalized!.url, 'http://x').searchParams.get('upload_session')!;
+		assert.ok(h.spools.get(sid)!.equals(f.bytes), 'the second session holds the whole file');
+		assert.ok(warnings.some((w) => w.includes('is gone from the server')), 'the restart is named');
+		await h.close();
+	}
+
+
+	{
+		const h = await start({ maxDirect: 1000, finalizeStatus: 404 });
+		const f = writeFixture('missing_linux_amd64', 3000);
+		const r = await putFile(h.send, core, { urlPath: '/api/v1/a', body: f.body, chunkSize: 1024 });
+		assert.strictEqual(r.status, 404, 'the endpoint status is returned, and the upload does not start again');
+		assert.strictEqual(h.requests.filter((q) => q.method === 'POST').length, 1, 'a single session');
+		assert.strictEqual(h.spools.size, 0, 'the session is aborted');
 		await h.close();
 	}
 
