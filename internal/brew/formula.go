@@ -13,8 +13,10 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/wow-look-at-my/buildhost/internal/db"
+	"github.com/wow-look-at-my/buildhost/internal/pkgfail"
 	"github.com/wow-look-at-my/buildhost/internal/repackage"
 )
 
@@ -166,7 +168,22 @@ func (h *Handler) tarGZSHA256(ctx context.Context, project db.Project, release d
 	if !errors.Is(err, errDigestPending) {
 		return cached, err
 	}
+	// Every lineage's refresh and the background filler want the same digest of a new release at once.
+	key := fmt.Sprintf("%d\x00%s", a.ID, a.CacheFormat(string(repackage.FormatTarGZ)))
+	res := h.digests.Do(key, func() digestOutcome {
+		sum, err := h.generateTarGZSHA256(context.WithoutCancel(ctx), project, release, a, baseURL)
+		return digestOutcome{sum: sum, err: err}
+	})
+	return res.sum, res.err
+}
 
+type digestOutcome struct {
+	sum string
+	err error
+}
+
+// generateTarGZSHA256 builds the tar.gz, hashes it and stores the digest.
+func (h *Handler) generateTarGZSHA256(ctx context.Context, project db.Project, release db.Release, a db.PlatformArtifact, baseURL string) (string, error) {
 	tgz, err := h.Gen.GenerateForPlatform(ctx, repackage.FormatTarGZ, project, release, a, baseURL)
 	if err != nil {
 		return "", err
@@ -218,13 +235,15 @@ type digestFill struct {
 func (h *Handler) queueDigestFill(project db.Project, release db.Release, a db.PlatformArtifact, baseURL string) {
 	h.fillMu.Lock()
 	defer h.fillMu.Unlock()
-	if h.filling[a.ID] {
+	// An APE has one artifact row with a digest per platform slot, so the slot is part of the key.
+	key := fillKey(a)
+	if h.filling[key] {
 		return
 	}
 	if h.filling == nil {
-		h.filling = map[int64]bool{}
+		h.filling = map[string]bool{}
 	}
-	h.filling[a.ID] = true
+	h.filling[key] = true
 	h.fillWG.Add(1)
 	h.fillQueue = append(h.fillQueue, digestFill{project: project, release: release, artifact: a, baseURL: baseURL})
 	if !h.fillRunning {
@@ -245,12 +264,16 @@ func (h *Handler) fillDigests() {
 		h.fillQueue = h.fillQueue[1:]
 		h.fillMu.Unlock()
 
+		target := "release " + job.release.Version
 		if _, err := h.tarGZSHA256(context.Background(), job.project, job.release, job.artifact, job.baseURL); err != nil {
-			slog.Warn("fill tar.gz digest", "project", job.project.Name, "version", job.release.Version, "artifact_id", job.artifact.ID, "err", err)
+			slog.Error("fill tar.gz digest", "project", job.project.Name, "version", job.release.Version, "artifact_id", job.artifact.ID, "err", err)
+			pkgfail.Record("brew", job.project.Name, target, job.release.Version, err)
+		} else {
+			pkgfail.Clear("brew", job.project.Name, target)
 		}
 
 		h.fillMu.Lock()
-		delete(h.filling, job.artifact.ID)
+		delete(h.filling, fillKey(job.artifact))
 		drained := len(h.fillQueue) == 0
 		if drained {
 			h.fillRunning = false
@@ -259,17 +282,27 @@ func (h *Handler) fillDigests() {
 
 		if drained {
 			// The live lineages were built without these releases.
-			h.tapMu.Lock()
-			for key := range h.tapSnaps {
-				h.dropTapLineageLocked(key)
-			}
-			h.tapMu.Unlock()
+			h.markTapLineagesStale()
 		}
 		h.fillWG.Done()
 		if drained {
 			return
 		}
 	}
+}
+
+func fillKey(a db.PlatformArtifact) string {
+	return fmt.Sprintf("%d\x00%s", a.ID, a.CacheSuffix)
+}
+
+// markTapLineagesStale makes the next request of each live lineage refresh
+// it.
+func (h *Handler) markTapLineagesStale() {
+	h.tapMu.Lock()
+	for _, lin := range h.tapSnaps {
+		lin.builtAt = time.Time{}
+	}
+	h.tapMu.Unlock()
 }
 
 // BackfillHistoryDigests queues every uncached tar.gz digest the tap history

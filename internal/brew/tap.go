@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"sort"
@@ -23,6 +24,7 @@ import (
 
 	"github.com/wow-look-at-my/buildhost/internal/auth"
 	"github.com/wow-look-at-my/buildhost/internal/db"
+	"github.com/wow-look-at-my/buildhost/internal/pkgfail"
 	"github.com/wow-look-at-my/buildhost/internal/repackage"
 )
 
@@ -149,12 +151,16 @@ func (h *Handler) tapVisibleProjects(r *http.Request) ([]db.Project, error) {
 
 // buildTapFiles assembles the tap's working-tree contents for the request's
 func (h *Handler) buildTapFiles(r *http.Request) (map[string][]byte, error) {
-	files, _, err := h.buildTap(r)
+	files, _, err := h.buildTap(r, nil)
 	return files, err
 }
 
 // buildTap returns the tap's files and the formula name of each project in it.
-func (h *Handler) buildTap(r *http.Request) (map[string][]byte, map[string]string, error) {
+// A project whose formula fails to render keeps the formula prev returns for
+// its path, which is the last one the tap served. A project with no previous
+// formula is left out. Either way the failure is logged and shown on the admin
+// dashboard, and every other project still gets its new formula.
+func (h *Handler) buildTap(r *http.Request, prev func(path string) ([]byte, bool)) (map[string][]byte, map[string]string, error) {
 	visible, err := h.tapVisibleProjects(r)
 	if err != nil {
 		return nil, nil, err
@@ -163,6 +169,7 @@ func (h *Handler) buildTap(r *http.Request) (map[string][]byte, map[string]strin
 		project   db.Project
 		release   db.Release
 		artifacts []db.PlatformArtifact
+		failed    error
 	}
 	var candidates []latest
 	rendered := map[string][]byte{}
@@ -182,11 +189,10 @@ func (h *Handler) buildTap(r *http.Request) (map[string][]byte, map[string]strin
 		if errors.Is(err, db.ErrNotFound) {
 			continue
 		}
-		if err != nil {
-			return nil, nil, err
+		candidates = append(candidates, latest{project, *release, artifacts, err})
+		if err == nil {
+			rendered[project.Name] = data
 		}
-		candidates = append(candidates, latest{project, *release, artifacts})
-		rendered[project.Name] = data
 	}
 
 	projects := make([]string, 0, len(candidates))
@@ -199,17 +205,29 @@ func (h *Handler) buildTap(r *http.Request) (map[string][]byte, map[string]strin
 	renames := map[string]string{}
 	for _, c := range candidates {
 		name := names[c.project.Name]
+		path := "Formula/" + name + ".rb"
 		data := rendered[c.project.Name]
-		folded := repackage.BrewFormulaName(c.project.Name)
-		if name != folded {
+		if c.failed == nil && (name != repackage.BrewFormulaName(c.project.Name) || dependsRenamed(c.project, names)) {
+			data, c.failed = h.renderFormula(r, c.project, c.release, c.artifacts, name, names, formulaLatest)
+		}
+		if c.failed != nil {
+			pkgfail.Record("brew", c.project.Name, "", c.release.Version, c.failed)
+			kept := false
+			if prev != nil {
+				data, kept = prev(path)
+			}
+			slog.ErrorContext(r.Context(), "brew tap keeps a project's last formula", "project", c.project.Name,
+				"version", c.release.Version, "kept_previous", kept, "err", c.failed)
+			if !kept {
+				continue
+			}
+		} else {
+			pkgfail.Clear("brew", c.project.Name, "")
+		}
+		if folded := repackage.BrewFormulaName(c.project.Name); name != folded {
 			renames[folded] = name
 		}
-		if name != folded || dependsRenamed(c.project, names) {
-			if data, err = h.renderFormula(r, c.project, c.release, c.artifacts, name, names, formulaLatest); err != nil {
-				return nil, nil, err
-			}
-		}
-		files["Formula/"+name+".rb"] = data
+		files[path] = data
 	}
 	if len(renames) > 0 {
 		body, err := json.MarshalIndent(renames, "", "  ")
@@ -304,7 +322,9 @@ func (h *Handler) tapHistory(r *http.Request, names map[string]string) ([]tapHis
 				continue
 			}
 			if err != nil {
-				return nil, err
+				slog.ErrorContext(r.Context(), "brew tap history leaves a release out", "project", project.Name,
+					"version", release.Version, "err", err)
+				continue
 			}
 			history = append(history, tapHistoryFormula{path: "Formula/" + name + ".rb", data: data, releaseID: release.ID})
 		}

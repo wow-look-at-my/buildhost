@@ -50,8 +50,8 @@ func (f *repackageFmt) Serve(w http.ResponseWriter, r *http.Request, ctx ServeCo
 		Reopen: func() (io.ReadCloser, int64, error) {
 			return repackage.OpenArtifactStream(r.Context(), ctx.Store, ctx.Artifact, ctx.TmpDir)
 		},
-		TmpDir: ctx.TmpDir,
-		BaseURL:  ctx.BaseURL,
+		TmpDir:  ctx.TmpDir,
+		BaseURL: ctx.BaseURL,
 		DownloadURL: func(name, version string, os db.OS, arch db.Arch, format string) string {
 			return URL(ctx.StaticURL, For(name).WithVersion(version).WithOS(os).WithArch(arch).WithFmt(format))
 		},
