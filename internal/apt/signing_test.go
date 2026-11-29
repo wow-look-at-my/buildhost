@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ProtonMail/go-crypto/openpgp/packet"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/wow-look-at-my/buildhost/internal/db"
@@ -44,6 +45,13 @@ func TestNewSigner_GeneratesKey(t *testing.T) {
 	s := NewSigner(tmpDir)
 	assert.True(t, s.Available())
 	assert.NotEmpty(t, s.Fingerprint())
+}
+
+func TestNewSigner_GeneratesEdDSAKey(t *testing.T) {
+	t.Parallel()
+	s := NewSigner(t.TempDir())
+	require.True(t, s.Available())
+	assert.Equal(t, packet.PubKeyAlgoEdDSA, s.entity.PrimaryKey.PubKeyAlgo, "a new signing key must be OpenPGP EdDSA")
 }
 
 // keyBudget is what a signing key may cost to generate. Every caller
