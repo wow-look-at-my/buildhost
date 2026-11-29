@@ -29,9 +29,9 @@ func (s *Server) apiSidebar(w http.ResponseWriter, r *http.Request) {
 			"short_commit": s.build.ShortCommit(),
 			"date":         s.build.Date,
 		},
-		"build_age":   s.buildAge(),
-		"cpu_percent": fmt.Sprintf("%.1f%%", cpuPct),
-		"problems":    s.configProblems(),
+		"build_age":        s.buildAge(),
+		"cpu_percent":      fmt.Sprintf("%.1f%%", cpuPct),
+		"problems":         s.configProblems(),
 		"package_failures": pkgfail.List(),
 	}
 

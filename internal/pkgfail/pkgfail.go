@@ -11,8 +11,8 @@ import (
 // Failure is one package that an index left out.
 type Failure struct {
 	// Index names the index: "apt" or "brew".
-	Index   string    `json:"index"`
-	Project string    `json:"project"`
+	Index   string `json:"index"`
+	Project string `json:"project"`
 	// Target names the platform, when the index builds one package per platform.
 	Target  string    `json:"target,omitempty"`
 	Version string    `json:"version"`
