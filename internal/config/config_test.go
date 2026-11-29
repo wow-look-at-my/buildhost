@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestLoad_Defaults(t *testing.T) {
@@ -168,13 +169,71 @@ func TestMaxSizes(t *testing.T) {
 	assert.Equal(t, int64(500<<20), MaxUploadSize())
 }
 
-// The scratch root is TMPDIR unless a dedicated setting names one.
-func TestLoad_TempDirDefaultsToTmpdir(t *testing.T) {
+// An empty scratch root stays empty. The scratch package then picks its own
+// directory under TMPDIR.
+func TestLoad_TempDirDefaultsToEmpty(t *testing.T) {
 	t.Serial()
 	t.Setenv("BUILDHOST_TEMP_DIR", "")
 	t.Setenv("TMPDIR", "/custom/tmpdir")
 
-	assert.Equal(t, "/custom/tmpdir", Load().TempDir)
+	assert.Empty(t, Load().TempDir)
+}
+
+// The dashboard cannot move the scratch root of a running server.
+func TestTempDirIsEnvOnly(t *testing.T) {
+	t.Serial()
+	s, ok := LookupSetting("BUILDHOST_TEMP_DIR")
+	require.True(t, ok)
+	assert.True(t, s.EnvOnly)
+}
+
+// A value the dashboard stored wins over the environment for each download
+// setting. The strict parsers once read the environment only.
+func TestLoad_DownloadSettingsReadTheDashboardValue(t *testing.T) {
+	t.Serial()
+	t.Setenv("BUILDHOST_RECOMPRESS_PER_IP", "20")
+	stored := map[string]string{
+		"BUILDHOST_RECOMPRESS_CACHE_SIZE":    "64M",
+		"BUILDHOST_RECOMPRESS_CACHE_ENTRIES": "8",
+		"BUILDHOST_RECOMPRESS_PER_IP":        "3",
+		"BUILDHOST_RECOMPRESS_LOAD_CEILING":  "0.5",
+		"BUILDHOST_PACK_WAIT":                "5s",
+		"BUILDHOST_PACK_TIMEOUT":             "2m",
+		"BUILDHOST_PACK_CONCURRENCY":         "0",
+		"BUILDHOST_TRUSTED_PROXY_HOPS":       "1",
+	}
+	c := loadWith(func(name string) (string, bool) {
+		if v, ok := stored[name]; ok {
+			return v, true
+		}
+		return os.LookupEnv(name)
+	})
+	assert.Equal(t, int64(64<<20), c.RecompressCacheLimit)
+	assert.Equal(t, 8, c.RecompressEntryLimit)
+	assert.Equal(t, 3, c.RecompressPerIP)
+	assert.Equal(t, 0.5, c.RecompressLoadCeiling)
+	assert.Equal(t, 5*time.Second, c.PackWait)
+	assert.Equal(t, 2*time.Minute, c.PackTimeout)
+	assert.Equal(t, 0, c.PackConcurrency)
+	assert.Equal(t, 1, c.TrustedProxyHops)
+}
+
+// A save of a value that does not parse is refused before it is stored.
+func TestCheckChange_RefusesABadDownloadSetting(t *testing.T) {
+	t.Serial()
+	t.Setenv("BUILDHOST_PRIMARY_DOMAIN", "example.com")
+	for _, tt := range []struct{ name, value string }{
+		{"BUILDHOST_RECOMPRESS_LOAD_CEILING", "high"},
+		{"BUILDHOST_RECOMPRESS_PER_IP", "-2"},
+		{"BUILDHOST_PACK_CONCURRENCY", "-1"},
+	} {
+		value := tt.value
+		_, err := CheckChange(tt.name, &value)
+		assert.Error(t, err, "%s=%s", tt.name, tt.value)
+	}
+	good := "0.5"
+	_, err := CheckChange("BUILDHOST_RECOMPRESS_LOAD_CEILING", &good)
+	assert.NoError(t, err)
 }
 
 func TestLoad_TempDirOverride(t *testing.T) {
@@ -195,6 +254,10 @@ func TestLoad_RecompressDefaults(t *testing.T) {
 		"BUILDHOST_RECOMPRESS_PER_IP",
 		"BUILDHOST_RECOMPRESS_WINDOW",
 		"BUILDHOST_RECOMPRESS_LOAD_CEILING",
+		"BUILDHOST_PACK_WAIT",
+		"BUILDHOST_PACK_TIMEOUT",
+		"BUILDHOST_PACK_CONCURRENCY",
+		"BUILDHOST_TRUSTED_PROXY_HOPS",
 	} {
 		t.Setenv(name, "")
 	}
@@ -202,11 +265,15 @@ func TestLoad_RecompressDefaults(t *testing.T) {
 	c := Load()
 	assert.Equal(t, int64(512<<20), c.RecompressCacheLimit)
 	assert.Equal(t, 512, c.RecompressEntryLimit)
-	assert.Equal(t, time.Hour, c.RecompressTTL)
+	assert.Equal(t, 7*24*time.Hour, c.RecompressTTL)
 	assert.Equal(t, time.Hour, c.ScratchAge)
 	assert.Equal(t, 20, c.RecompressPerIP)
 	assert.Equal(t, time.Minute, c.RecompressWindow)
 	assert.Equal(t, 1.0, c.RecompressLoadCeiling)
+	assert.Equal(t, 30*time.Second, c.PackWait)
+	assert.Equal(t, 10*time.Minute, c.PackTimeout)
+	assert.Equal(t, 2, c.PackConcurrency)
+	assert.Equal(t, 2, c.TrustedProxyHops)
 	t.Setenv("BUILDHOST_PRIMARY_DOMAIN", "example.com")
 	assert.NoError(t, Load().Validate())
 }

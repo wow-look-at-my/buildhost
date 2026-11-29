@@ -5,6 +5,7 @@ package recompress
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -112,26 +113,53 @@ func (c *Cache) Create() (*os.File, error) {
 	return f, nil
 }
 
+// ErrTooLarge reports a variant that is larger than the whole cache.
+var ErrTooLarge = errors.New("recompress: the variant is larger than the cache")
+
+// Limit is the size bound of the cache. Zero means no bound.
+func (c *Cache) Limit() int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.limit
+}
+
+// SetBounds replaces the size bound, the entry bound and the lifetime, then
+// evicts what no longer fits.
+func (c *Cache) SetBounds(limit int64, maxEntries int, ttl time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.limit, c.entries, c.ttl = limit, maxEntries, ttl
+	c.evictLocked(c.now(), "")
+}
+
 // Insert promotes a finished temporary file to key and returns its size. Only
 // a successfully produced variant reaches here, so every entry is complete.
+// A variant larger than the whole cache stays where it is, and the error is
+// ErrTooLarge.
 func (c *Cache) Insert(key, tmpPath string) (int64, error) {
 	info, err := os.Stat(tmpPath)
 	if err != nil {
 		return 0, err
 	}
 	size := info.Size()
-	if c.limit > 0 && size > c.limit {
-		return size, nil
+	if limit := c.Limit(); limit > 0 && size > limit {
+		return size, ErrTooLarge
 	}
 	if err := os.Chmod(tmpPath, 0o600); err != nil {
-		return size, err
-	}
-	if err := os.Rename(tmpPath, c.path(key)); err != nil {
 		return size, err
 	}
 	now := c.now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	// A live entry is never rewritten: a reader of it gets the same bytes.
+	if old, ok := c.index[key]; ok && (c.ttl <= 0 || now.Sub(old.created) <= c.ttl) {
+		os.Remove(tmpPath)
+		old.used = now
+		return old.size, nil
+	}
+	if err := os.Rename(tmpPath, c.path(key)); err != nil {
+		return size, err
+	}
 	if old, ok := c.index[key]; ok {
 		c.bytes -= old.size
 	}
@@ -150,26 +178,22 @@ func (c *Cache) Open(key string) (*os.File, int64, bool) {
 		c.mu.Unlock()
 		return nil, 0, false
 	}
+	// The file is opened and removed under the lock.
+	defer c.mu.Unlock()
 	now := c.now()
 	if c.ttl > 0 && now.Sub(e.created) > c.ttl {
 		c.dropLocked(key)
-		c.mu.Unlock()
+		os.Remove(c.path(key))
+		return nil, 0, false
+	}
+	f, err := os.Open(c.path(key))
+	if err != nil {
+		c.dropLocked(key)
 		os.Remove(c.path(key))
 		return nil, 0, false
 	}
 	e.used = now
-	size := e.size
-	c.mu.Unlock()
-
-	f, err := os.Open(c.path(key))
-	if err != nil {
-		c.mu.Lock()
-		c.dropLocked(key)
-		c.mu.Unlock()
-		os.Remove(c.path(key))
-		return nil, 0, false
-	}
-	return f, size, true
+	return f, e.size, true
 }
 
 // Len reports how many entries the index holds.

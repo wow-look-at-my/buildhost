@@ -152,9 +152,42 @@ func TestCacheRefusesOversizedEntry(t *testing.T) {
 		require.NoError(t, f.Close())
 		return c.Insert(Key("big", "t1", "br", false), f.Name())
 	}()
-	require.NoError(t, err)
+	require.ErrorIs(t, err, ErrTooLarge)
 	assert.Equal(t, int64(20), size)
 	assert.Zero(t, c.Len())
+}
+
+// A live entry keeps its bytes when a second producer finishes the same key.
+func TestCacheInsertKeepsALiveEntry(t *testing.T) {
+	t.Serial()
+	c, err := NewCache(t.TempDir(), 1<<20, 8, time.Hour)
+	require.NoError(t, err)
+	key := Key("blob", "t1", "br", false)
+	insert(t, c, key, "first")
+	assert.Equal(t, int64(5), insert(t, c, key, "second-and-longer"))
+
+	body, ok := read(t, c, key)
+	require.True(t, ok)
+	assert.Equal(t, "first", body)
+	assert.Equal(t, int64(5), c.Bytes())
+	leftovers, err := filepath.Glob(filepath.Join(c.Dir(), "incoming-*"))
+	require.NoError(t, err)
+	assert.Empty(t, leftovers, "the second producer's file is removed")
+}
+
+// New bounds apply to the entries the cache already holds.
+func TestCacheSetBoundsEvicts(t *testing.T) {
+	t.Serial()
+	c, err := NewCache(t.TempDir(), 1<<20, 8, time.Hour)
+	require.NoError(t, err)
+	insert(t, c, Key("a", "t1", "br", false), "0123456789")
+	insert(t, c, Key("b", "t1", "br", false), "0123456789")
+	require.Equal(t, 2, c.Len())
+
+	c.SetBounds(10, 8, time.Hour)
+	assert.Equal(t, 1, c.Len())
+	assert.Equal(t, int64(10), c.Limit())
+	assert.LessOrEqual(t, c.Bytes(), int64(10))
 }
 
 func TestCacheLoadsExistingEntries(t *testing.T) {

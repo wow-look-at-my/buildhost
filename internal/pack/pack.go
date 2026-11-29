@@ -5,6 +5,7 @@ package pack
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -34,6 +35,24 @@ var ErrNotSmaller = errors.New("pack: packed output is not smaller")
 
 // ErrFormatChanged reports that the packed output is no longer the container format that went in, which is what an APE must never be.
 var ErrFormatChanged = errors.New("pack: packed output changed the executable format")
+
+// ErrRefused reports that the packer ran and declined the input.
+var ErrRefused = errors.New("pack: the packer refused the input")
+
+// ErrVerify reports that the unpacked result is not the input.
+var ErrVerify = errors.New("pack: unpacking the result did not reproduce the input")
+
+// Permanent reports whether err is the packer's answer for this input. A
+// timeout, a killed packer and a scratch I/O error are not: a later attempt
+// can succeed.
+func Permanent(err error) bool {
+	for _, target := range []error{ErrUnavailable, ErrNotSmaller, ErrFormatChanged, ErrRefused, ErrVerify} {
+		if errors.Is(err, target) {
+			return true
+		}
+	}
+	return false
+}
 
 // Packer runs a UPX executable.
 type Packer struct {
@@ -79,7 +98,8 @@ func isExecutable(path string) bool {
 // reason. This happens when the packer refuses the input or the result
 // would not be a smaller copy of the same executable. dst is removed in
 // that case, so a caller always falls back to bytes it already trusts.
-func (p *Packer) Pack(src, dst string) (bool, error) {
+// The end of ctx stops the packer.
+func (p *Packer) Pack(ctx context.Context, src, dst string) (bool, error) {
 	tool, err := resolve()
 	if err != nil {
 		return false, err
@@ -88,7 +108,7 @@ func (p *Packer) Pack(src, dst string) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if err := p.run(tool, "-q", "-o", dst, src); err != nil {
+	if err := p.run(ctx, tool, "-q", "-o", dst, src); err != nil {
 		os.Remove(dst)
 		return false, err
 	}
@@ -104,7 +124,7 @@ func (p *Packer) Pack(src, dst string) (bool, error) {
 		os.Remove(dst)
 		return false, err
 	}
-	if err := p.verify(tool, src, dst); err != nil {
+	if err := p.verify(ctx, tool, src, dst); err != nil {
 		os.Remove(dst)
 		return false, err
 	}
@@ -113,7 +133,7 @@ func (p *Packer) Pack(src, dst string) (bool, error) {
 
 // verify unpacks the packed file and requires the result to be the input,
 // byte for byte. That is the proof the served file still runs the same code.
-func (p *Packer) verify(tool, src, packed string) error {
+func (p *Packer) verify(ctx context.Context, tool, src, packed string) error {
 	out, err := os.CreateTemp(p.dir, "verify-*")
 	if err != nil {
 		return err
@@ -122,7 +142,7 @@ func (p *Packer) verify(tool, src, packed string) error {
 	out.Close()
 	os.Remove(path)
 	defer os.Remove(path)
-	if err := p.run(tool, "-d", "-q", "-o", path, packed); err != nil {
+	if err := p.run(ctx, tool, "-d", "-q", "-o", path, packed); err != nil {
 		return fmt.Errorf("pack: unpacking the result failed: %w", err)
 	}
 	equal, err := sameContent(src, path)
@@ -130,21 +150,30 @@ func (p *Packer) verify(tool, src, packed string) error {
 		return err
 	}
 	if !equal {
-		return errors.New("pack: unpacking the result did not reproduce the input")
+		return ErrVerify
 	}
 	return nil
 }
 
-// run executes the packer, turning a refusal into an error with its reason.
-func (p *Packer) run(tool string, args ...string) error {
-	cmd := exec.Command(tool, args...)
+// run executes the packer. An exit with a status is the packer's refusal, and
+// the error carries its reason. A packer that ctx stopped, or that a signal
+// killed, gave no answer.
+func (p *Packer) run(ctx context.Context, tool string, args ...string) error {
+	cmd := exec.CommandContext(ctx, tool, args...)
 	cmd.Dir = p.dir
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		return nil
 	}
+	if ctx.Err() != nil {
+		return fmt.Errorf("pack: the packer was stopped: %w", ctx.Err())
+	}
 	if len(out) > 512 {
 		out = out[len(out)-512:]
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() > 0 {
+		return fmt.Errorf("%w: %s", ErrRefused, bytes.TrimSpace(out))
 	}
 	return fmt.Errorf("%w: %s", err, bytes.TrimSpace(out))
 }

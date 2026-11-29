@@ -44,30 +44,47 @@ func NewLimiter(cfg LimiterConfig, load func() float64) *Limiter {
 	return &Limiter{cfg: cfg, load: load, now: time.Now, seen: map[string]*ipWindow{}}
 }
 
+// SetConfig replaces the budget. Each window in progress keeps its count.
+func (l *Limiter) SetConfig(cfg LimiterConfig) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.cfg = cfg
+}
+
+func (l *Limiter) config() LimiterConfig {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.cfg
+}
+
 // Allowance is how many recompressions one IP may start in the current window
-// at the current load. It falls linearly with load and is zero at or above the
-// ceiling.
+// at the current load.
 func (l *Limiter) Allowance() float64 {
-	per := float64(l.cfg.PerIP)
+	return l.allowance(l.config())
+}
+
+func (l *Limiter) allowance(cfg LimiterConfig) float64 {
+	per := float64(cfg.PerIP)
 	if per <= 0 {
 		return 0
 	}
-	if l.cfg.LoadCeiling <= 0 {
+	if cfg.LoadCeiling <= 0 {
 		return per
 	}
 	load := l.load()
 	if load <= 0 {
 		return per
 	}
-	if load >= l.cfg.LoadCeiling {
+	if load >= cfg.LoadCeiling {
 		return 0
 	}
-	return per * (1 - load/l.cfg.LoadCeiling)
+	return per * (1 - load/cfg.LoadCeiling)
 }
 
 // Allow reports whether ip may start one more recompression now.
 func (l *Limiter) Allow(ip string) bool {
-	allowance := l.Allowance()
+	cfg := l.config()
+	allowance := l.allowance(cfg)
 	if allowance <= 0 {
 		return false
 	}
@@ -75,7 +92,7 @@ func (l *Limiter) Allow(ip string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	w, ok := l.seen[ip]
-	if !ok || l.cfg.Window <= 0 || now.Sub(w.start) >= l.cfg.Window {
+	if !ok || cfg.Window <= 0 || now.Sub(w.start) >= cfg.Window {
 		w = &ipWindow{start: now}
 		l.seen[ip] = w
 		l.purgeLocked(now)

@@ -43,6 +43,23 @@ func TestServiceWiresTheCacheAndLimiter(t *testing.T) {
 	assert.True(t, svc.Limiter.Allow("203.0.113.9"))
 }
 
+// A saved setting reaches the cache and the limiter of a running server.
+func TestServiceApplyReplacesTheBounds(t *testing.T) {
+	t.Serial()
+	svc := NewService(Config{
+		CacheLimit: 1 << 20, CacheEntries: 4, CacheTTL: time.Hour,
+		PerIP: 2, Window: time.Minute,
+	}, filepath.Join(t.TempDir(), "cache"))
+	t.Cleanup(svc.Close)
+	svc.Limiter.load = func() float64 { return 0 }
+	require.True(t, svc.Limiter.Allow("203.0.113.9"))
+
+	svc.Apply(Config{CacheLimit: 64, CacheEntries: 1, CacheTTL: time.Minute, PerIP: 0, Window: time.Minute})
+	assert.Equal(t, int64(64), svc.Cache.Limit())
+	assert.Equal(t, 1, svc.Cache.entries)
+	assert.False(t, svc.Limiter.Allow("203.0.113.10"), "a per-IP budget of zero admits nothing")
+}
+
 func TestSharedServiceRoundTrip(t *testing.T) {
 	t.Serial()
 	previous := Get()

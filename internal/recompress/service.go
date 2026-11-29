@@ -49,6 +49,19 @@ func NewService(cfg Config, tmpDir string) *Service {
 	return &Service{Cache: cache, Limiter: limiter, sampler: s}
 }
 
+// Apply puts cfg in use with no restart.
+func (s *Service) Apply(cfg Config) {
+	if s == nil {
+		return
+	}
+	if s.Cache != nil {
+		s.Cache.SetBounds(cfg.CacheLimit, cfg.CacheEntries, cfg.CacheTTL)
+	}
+	if s.Limiter != nil {
+		s.Limiter.SetConfig(LimiterConfig{PerIP: cfg.PerIP, Window: cfg.Window, LoadCeiling: cfg.LoadCeiling})
+	}
+}
+
 // Close stops the load sampler.
 func (s *Service) Close() {
 	if s != nil && s.sampler != nil {

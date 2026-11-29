@@ -10,26 +10,44 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestRootHonoursTmpdir(t *testing.T) {
+// The default root is the server's own directory under TMPDIR, and not TMPDIR
+// itself. Another program's file is then never inside the root.
+func TestRootIsADirectoryUnderTmpdir(t *testing.T) {
 	t.Serial()
-	t.Cleanup(func() { Configure("") })
-	t.Setenv("TMPDIR", "/custom/tmpdir")
-	Configure("")
-	assert.Equal(t, "/custom/tmpdir", Root())
+	t.Cleanup(func() { _ = Configure("") })
+	tmp := t.TempDir()
+	t.Setenv("TMPDIR", tmp)
+	require.NoError(t, Configure(""))
+	assert.Equal(t, filepath.Join(tmp, DefaultDirName), Root())
+	info, err := os.Stat(Root())
+	require.NoError(t, err)
+	assert.True(t, info.IsDir())
+	assert.Equal(t, os.FileMode(0o700), info.Mode().Perm())
 }
 
 func TestRootOverrideWins(t *testing.T) {
 	t.Serial()
-	t.Cleanup(func() { Configure("") })
-	t.Setenv("TMPDIR", "/custom/tmpdir")
-	Configure("/var/scratch")
-	assert.Equal(t, "/var/scratch", Root())
+	t.Cleanup(func() { _ = Configure("") })
+	t.Setenv("TMPDIR", t.TempDir())
+	override := filepath.Join(t.TempDir(), "scratch")
+	require.NoError(t, Configure(override))
+	assert.Equal(t, override, Root())
+}
+
+// A root that cannot exist stops the server at startup.
+func TestConfigureFailsOnAnUnusableRoot(t *testing.T) {
+	t.Serial()
+	t.Cleanup(func() { _ = Configure("") })
+	file := filepath.Join(t.TempDir(), "a-file")
+	require.NoError(t, os.WriteFile(file, []byte("x"), 0o600))
+	assert.Error(t, Configure(filepath.Join(file, "below-a-file")))
+	assert.Error(t, Configure(file))
 }
 
 func TestDirCreatesTheSubdirectory(t *testing.T) {
 	t.Serial()
-	t.Cleanup(func() { Configure("") })
-	Configure(t.TempDir())
+	t.Cleanup(func() { _ = Configure("") })
+	require.NoError(t, Configure(t.TempDir()))
 
 	dir, err := Dir("buildhost-tools")
 	require.NoError(t, err)
@@ -55,10 +73,12 @@ func TestJanitorReclaimsOnlyOrphanedScratch(t *testing.T) {
 	cache := t.TempDir()
 	old := time.Now().Add(-2 * time.Hour)
 
-	for _, name := range []string{"strip-input-abc", "stripped-abc", "debug-abc"} {
+	scratchNames := []string{"strip-input-abc", "stripped-abc", "debug-abc", "packed-abc", "verify-abc"}
+	for _, name := range scratchNames {
 		writeAt(t, filepath.Join(root, name), old)
 	}
 	writeAt(t, filepath.Join(root, "recent-unknown"), time.Now())
+	writeAt(t, filepath.Join(root, "old-unknown"), old)
 	writeAt(t, filepath.Join(legacy, "strip-input-legacy"), old)
 	writeAt(t, filepath.Join(legacy, "debug-legacy"), old)
 
@@ -69,34 +89,40 @@ func TestJanitorReclaimsOnlyOrphanedScratch(t *testing.T) {
 	require.NoError(t, os.MkdirAll(ociDir, 0o755))
 	writeAt(t, filepath.Join(ociDir, "upload-1"), old)
 
-	enterprise := filepath.Join(cache, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
-	writeAt(t, enterprise, old)
-	fresh := filepath.Join(cache, "fresh-entry")
+	entry := filepath.Join(cache, "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	writeAt(t, entry, old)
+	partial := filepath.Join(cache, "incoming-123")
+	writeAt(t, partial, old)
+	fresh := filepath.Join(cache, "incoming-456")
 	writeAt(t, fresh, time.Now())
 
 	jan := &Janitor{Root: root, LegacyDir: legacy, CacheDir: cache, StaleAge: time.Hour}
 	rep := jan.Run()
-	assert.Equal(t, 6, rep.Files, "three in the root, two in the legacy dir, one cache entry")
+	assert.Equal(t, 8, rep.Files, "five in the root, two in the legacy dir, one unfinished cache entry")
 	assert.Positive(t, rep.Bytes)
 
-	for _, name := range []string{"strip-input-abc", "stripped-abc", "debug-abc"} {
+	for _, name := range scratchNames {
 		_, err := os.Stat(filepath.Join(root, name))
 		assert.True(t, os.IsNotExist(err), "%s must be gone", name)
 	}
+	_, err := os.Stat(filepath.Join(root, "old-unknown"))
+	assert.NoError(t, err, "a name this server does not create is not its file")
 	for _, name := range []string{"strip-input-legacy", "debug-legacy"} {
 		_, err := os.Stat(filepath.Join(legacy, name))
 		assert.True(t, os.IsNotExist(err), "%s must be gone", name)
 	}
-	_, err := os.Stat(filepath.Join(spoolDir, "session-1"))
+	_, err = os.Stat(filepath.Join(spoolDir, "session-1"))
 	assert.NoError(t, err, "an upload session spool is durable")
 	_, err = os.Stat(filepath.Join(ociDir, "upload-1"))
 	assert.NoError(t, err, "an OCI upload spool is durable")
 	_, err = os.Stat(filepath.Join(root, "recent-unknown"))
 	assert.NoError(t, err, "a file inside the stale age is not orphaned")
 	_, err = os.Stat(fresh)
-	assert.NoError(t, err, "a cache entry inside the stale age is kept")
-	_, err = os.Stat(enterprise)
-	assert.True(t, os.IsNotExist(err), "an old cache entry is reclaimed")
+	assert.NoError(t, err, "an unfinished cache entry inside the stale age is in use")
+	_, err = os.Stat(partial)
+	assert.True(t, os.IsNotExist(err), "an old unfinished cache entry is reclaimed")
+	_, err = os.Stat(entry)
+	assert.NoError(t, err, "the cache owns the lifetime of a finished entry")
 }
 
 // A goproxy source tree left by a crash is a whole directory of bytes.

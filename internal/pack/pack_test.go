@@ -2,12 +2,14 @@ package pack
 
 import (
 	"bytes"
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -55,7 +57,7 @@ func TestPackShrinksAnELFAndRoundTrips(t *testing.T) {
 	p := New(dir)
 
 	dst := filepath.Join(t.TempDir(), "packed")
-	ok, err := p.Pack(src, dst)
+	ok, err := p.Pack(context.Background(), src,dst)
 	require.NoError(t, err)
 	require.True(t, ok, "a Go executable must be packable")
 
@@ -72,7 +74,7 @@ func TestPackShrinksAnELFAndRoundTrips(t *testing.T) {
 
 	// Downloads of an immutable URL are byte-identical.
 	again := filepath.Join(t.TempDir(), "packed-again")
-	ok, err = p.Pack(src, again)
+	ok, err = p.Pack(context.Background(), src,again)
 	require.NoError(t, err)
 	require.True(t, ok)
 	a, err := os.ReadFile(dst)
@@ -100,9 +102,10 @@ func TestPackRefusesAnAPE(t *testing.T) {
 	require.NoError(t, os.WriteFile(src, ape, 0o755))
 	dst := filepath.Join(dir, "packed")
 
-	ok, err := New(dir).Pack(src, dst)
+	ok, err := New(dir).Pack(context.Background(), src, dst)
 	assert.False(t, ok, "an APE the packer cannot prove is refused")
-	assert.Error(t, err)
+	require.Error(t, err)
+	assert.True(t, Permanent(err), "a refusal is the answer for this input: %v", err)
 	_, statErr := os.Stat(dst)
 	assert.True(t, os.IsNotExist(statErr), "a refused pack leaves no output to serve")
 }
@@ -116,7 +119,7 @@ func TestPackRefusesPlainData(t *testing.T) {
 	require.NoError(t, os.WriteFile(src, bytes.Repeat([]byte("not-executable"), 4096), 0o644))
 	dst := filepath.Join(dir, "packed")
 
-	ok, err := New(dir).Pack(src, dst)
+	ok, err := New(dir).Pack(context.Background(), src, dst)
 	assert.False(t, ok)
 	assert.Error(t, err)
 }
@@ -130,7 +133,7 @@ func TestPackWithoutAPacker(t *testing.T) {
 	assert.False(t, p.Available())
 	src := filepath.Join(t.TempDir(), "bin")
 	require.NoError(t, os.WriteFile(src, []byte("x"), 0o755))
-	ok, err := p.Pack(src, filepath.Join(t.TempDir(), "out"))
+	ok, err := p.Pack(context.Background(), src,filepath.Join(t.TempDir(), "out"))
 	assert.False(t, ok)
 	assert.ErrorIs(t, err, ErrUnavailable)
 }
@@ -156,11 +159,41 @@ func TestPackerResolution(t *testing.T) {
 	assert.False(t, New(dir).Available(), "nothing on PATH and no image copy")
 }
 
+// A packer that runs past its deadline is stopped. That is no answer for the
+// input, so a later attempt can still pack it.
+func TestPackStopsAtTheDeadline(t *testing.T) {
+	t.Serial()
+	dir := t.TempDir()
+	tool := filepath.Join(dir, "upx")
+	require.NoError(t, os.WriteFile(tool, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755))
+	t.Setenv(EnvOverride, tool)
+	src := filepath.Join(dir, "bin")
+	require.NoError(t, os.WriteFile(src, []byte("x"), 0o755))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	ok, err := New(dir).Pack(ctx, src, filepath.Join(dir, "out"))
+	assert.False(t, ok)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	assert.False(t, Permanent(err), "a stopped packer gave no answer")
+	assert.Less(t, time.Since(start), 10*time.Second, "the deadline must stop the packer")
+}
+
+func TestPermanentNamesThePackerAnswers(t *testing.T) {
+	t.Serial()
+	for _, err := range []error{ErrUnavailable, ErrNotSmaller, ErrFormatChanged, ErrRefused, ErrVerify} {
+		assert.True(t, Permanent(err), "%v", err)
+	}
+	assert.False(t, Permanent(context.DeadlineExceeded))
+	assert.False(t, Permanent(os.ErrNotExist))
+}
+
 func TestPackRefusesAMissingInput(t *testing.T) {
 	t.Serial()
 	requireUPX(t)
 	dir := t.TempDir()
-	ok, err := New(dir).Pack(filepath.Join(dir, "absent"), filepath.Join(dir, "out"))
+	ok, err := New(dir).Pack(context.Background(), filepath.Join(dir, "absent"),filepath.Join(dir, "out"))
 	assert.False(t, ok)
 	assert.Error(t, err)
 }

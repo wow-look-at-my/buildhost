@@ -23,7 +23,12 @@ var scratchPrefixes = []string{
 	"site-convert-",
 	"deb-data-",
 	"goproxy-zip-",
+	"packed-",
+	"verify-",
 }
+
+// cacheTempPrefix names a cache entry that is not finished.
+const cacheTempPrefix = "incoming-"
 
 // scratchDirPrefixes are temporary DIRECTORIES with the same property.
 var scratchDirPrefixes = []string{"goproxy-src-"}
@@ -31,7 +36,7 @@ var scratchDirPrefixes = []string{"goproxy-src-"}
 // keptEntries are the durable spool directories an earlier version kept beside the scratch root.
 var keptEntries = set.Of("uploads", "oci-uploads")
 
-// Janitor reclaims orphaned temporary files and expired cache entries.
+// Janitor reclaims orphaned temporary files.
 type Janitor struct {
 	// Root is the active scratch root.
 	Root string
@@ -60,10 +65,10 @@ func (j *Janitor) now() time.Time {
 	return time.Now()
 }
 
-// Run removes orphaned scratch files and expired cache entries from the
-// active root and the data-volume directory. A file is orphaned when it
-// carries a scratch name and predates the stale age. Upload spools are never
-// touched: only names this server creates are eligible.
+// Run removes orphaned scratch files from the active root, the data-volume
+// directory and the cache directory. A file is orphaned when it carries a
+// scratch name and predates the stale age. Upload spools and finished cache
+// entries are never touched: only names this server creates are eligible.
 func (j *Janitor) Run() SweepReport {
 	var rep SweepReport
 	cutoff := j.now().Add(-j.StaleAge)
@@ -137,7 +142,7 @@ func (j *Janitor) sweepCache(cutoff time.Time) SweepReport {
 			continue
 		}
 		rep.Scanned++
-		if !info.ModTime().Before(cutoff) {
+		if !strings.HasPrefix(e.Name(), cacheTempPrefix) || !info.ModTime().Before(cutoff) {
 			continue
 		}
 		if err := os.Remove(filepath.Join(j.CacheDir, e.Name())); err == nil {
