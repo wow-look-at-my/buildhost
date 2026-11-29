@@ -1250,9 +1250,9 @@ jobs:
     needs: container-healthcheck
     uses: wow-look-at-my/actions/.github/workflows/publish-ghcr.yml@lkgb
 
-  # Org-standard hygiene: delete this run's cache hand-offs and sweep >12h leftovers.
+  # Org-standard hygiene: delete this run's cache hand-offs and sweep >12h leftovers. It needs every job that restores the go-build hand-off: a consumer still queued when the entry is deleted fails with "Hand-off 'go-build-build.broot' was not found", which is what handoff-archive (macos-latest) hit while macOS runners were saturated. A new hand-off consumer belongs in this list.
   cache-cleanup:
-    needs: [route-diff, homebrew-tap-e2e, synthesized-image-e2e, apt-install-e2e, publish-ghcr]
+    needs: [route-diff, container-healthcheck, oci-roundtrip-e2e, homebrew-tap-e2e, synthesized-image-e2e, sites-cors-e2e, apt-install-e2e, multi-platform-ape-e2e, upload-artifact-action-e2e, handoff-archive, handoff-action-e2e, publish-ghcr]
     if: always()
     runs-on: ubuntu-latest
     permissions:
