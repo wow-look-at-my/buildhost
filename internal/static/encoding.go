@@ -3,12 +3,14 @@
 package static
 
 import (
+	"fmt"
 	"io"
 	"strconv"
 	"strings"
 
 	"github.com/andybalholm/brotli"
 	"github.com/klauspost/compress/gzip"
+	"github.com/klauspost/compress/zstd"
 )
 
 // coding is a response transfer coding. The empty value is identity.
@@ -61,25 +63,29 @@ func acceptsCoding(accept, name string) bool {
 
 func acceptsZstd(accept string) bool { return acceptsCoding(accept, "zstd") }
 
-// compress copies src to dst under the chosen coding.
+// compress copies src to dst under the chosen coding. A copy that fails does
+// not close the stream, so the client cannot read a short body as complete.
 func compress(enc coding, dst io.Writer, src io.Reader) error {
+	var w io.WriteCloser
 	switch enc {
 	case codingBr:
-		w := brotli.NewWriterLevel(dst, brotli.DefaultCompression)
-		if _, err := io.Copy(w, src); err != nil {
-			w.Close()
-			return err
-		}
-		return w.Close()
+		w = brotli.NewWriterLevel(dst, brotli.DefaultCompression)
 	case codingGzip:
-		w := gzip.NewWriter(dst)
-		if _, err := io.Copy(w, src); err != nil {
-			w.Close()
+		w = gzip.NewWriter(dst)
+	case codingZstd:
+		zw, err := zstd.NewWriter(dst, zstd.WithEncoderConcurrency(1))
+		if err != nil {
 			return err
 		}
-		return w.Close()
-	default:
+		w = zw
+	case codingIdentity:
 		_, err := io.Copy(dst, src)
 		return err
+	default:
+		return fmt.Errorf("static: no encoder for the coding %q", enc)
 	}
+	if _, err := io.Copy(w, src); err != nil {
+		return err
+	}
+	return w.Close()
 }

@@ -92,7 +92,9 @@ var serveCmd = &cobra.Command{
 		defer tel.Shutdown()
 
 		// The spool directories for in-progress uploads stay on the data volume; everything else scratch goes to TMPDIR.
-		scratch.Configure(cfg.TempDir)
+		if err := scratch.Configure(cfg.TempDir); err != nil {
+			return fmt.Errorf("BUILDHOST_TEMP_DIR: %w", err)
+		}
 		reclaimed := sweepScratch(cfg)
 		slog.Info("scratch root resolved", "dir", scratch.Root(), "reclaimed_bytes", reclaimed)
 
@@ -154,6 +156,7 @@ var serveCmd = &cobra.Command{
 		interval := cfg.RetentionInterval
 		config.OnChange(func(c config.Config) {
 			fsStore.SetCompress(c.StorageCompress)
+			recomp.Apply(recompress.ConfigFrom(c))
 			if err := tel.Apply(c.OTELEndpoint); err != nil {
 				slog.Error("telemetry: the new endpoint is not in use", "endpoint", c.OTELEndpoint, "err", err)
 			}
@@ -185,7 +188,7 @@ var serveCmd = &cobra.Command{
 		startRetentionSweeper(ctx, database, store, sweeperWake)
 		busy := func() bool { return admin.InflightWrites() > 0 }
 		// Reclaim leftover scratch for as long as the process runs.
-		go runScratchJanitor(ctx, cfg)
+		go runScratchJanitor(ctx)
 		// Sweep expired chunked-upload sessions (abandoned spool files).
 		uploads.StartJanitor(ctx)
 		(&runfiles.Janitor{
@@ -282,16 +285,13 @@ func scratchJanitor(cfg config.Config) *scratch.Janitor {
 // runScratchJanitor keeps reclaiming leftover scratch for as long as the
 // process runs. Only files past the stale age are eligible, so a request in
 // flight is never touched.
-func runScratchJanitor(ctx context.Context, cfg config.Config) {
-	jan := scratchJanitor(cfg)
-	t := time.NewTicker(sweepEvery(cfg.ScratchAge))
-	defer t.Stop()
+func runScratchJanitor(ctx context.Context) {
 	for {
 		select {
 		case <-ctx.Done():
 			return
-		case <-t.C:
-			jan.Run()
+		case <-time.After(sweepEvery(config.Current().ScratchAge)):
+			scratchJanitor(config.Current()).Run()
 		}
 	}
 }

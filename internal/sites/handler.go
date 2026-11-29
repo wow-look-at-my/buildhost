@@ -23,7 +23,6 @@ func init() {
 	auth.OnReady(func() {
 		handler.DB = auth.DB()
 		handler.Store = auth.Store()
-		handler.FetchDomains = auth.SiteFetchDomains()
 		handler.TmpDir = scratch.Root()
 	})
 	// Config-conditional {project}.<site-domain> scheme (see subdomain.go).

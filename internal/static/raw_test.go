@@ -34,7 +34,13 @@ type rawFixture struct {
 
 func newRawFixture(t *testing.T, upload []byte) *rawFixture {
 	t.Helper()
-	store, err := storage.NewFilesystem(t.TempDir(), true)
+	return newRawFixtureIn(t, upload, true)
+}
+
+// newRawFixtureIn stores the upload with the store's zstd compression on or off.
+func newRawFixtureIn(t *testing.T, upload []byte, compress bool) *rawFixture {
+	t.Helper()
+	store, err := storage.NewFilesystem(t.TempDir(), compress)
 	require.NoError(t, err)
 	key, size, err := store.Put(context.Background(), bytes.NewReader(upload))
 	require.NoError(t, err)
@@ -98,10 +104,17 @@ func decodeGzip(t *testing.T, body []byte) []byte {
 // buildELFFixture compiles a real Linux executable to strip and pack.
 func buildELFFixture(t *testing.T) []byte {
 	t.Helper()
+	return buildELFFixtureSaying(t, "packed-fixture")
+}
+
+// buildELFFixtureSaying compiles an executable that prints line. A different
+// line is a different artifact.
+func buildELFFixtureSaying(t *testing.T, line string) []byte {
+	t.Helper()
 	dir := t.TempDir()
 	src := filepath.Join(dir, "main.go")
 	require.NoError(t, os.WriteFile(src, []byte(
-		"package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\"packed-fixture\") }\n"), 0o644))
+		"package main\n\nimport \"fmt\"\n\nfunc main() { fmt.Println(\""+line+"\") }\n"), 0o644))
 	out := filepath.Join(dir, "fixture")
 	cmd := exec.Command("go", "build", "-o", out, src)
 	env := make([]string, 0, len(os.Environ())+3)
@@ -137,7 +150,7 @@ func TestRawIdentityIsPacked(t *testing.T) {
 	t.Serial()
 	requireUPX(t)
 	f := newRawFixture(t, buildELFFixture(t))
-	sh := &Shaper{Pack: testPacker(t)}
+	sh := newTestShaper(t)
 
 	rec := f.get(t, sh, "", "", "")
 	assert.Empty(t, rec.Header().Get("Content-Encoding"))
@@ -160,7 +173,7 @@ func TestRawWithoutAPackerIsStillComplete(t *testing.T) {
 	t.Setenv("PATH", t.TempDir())
 	t.Setenv(pack.EnvOverride, "")
 	f := newRawFixture(t, buildELFFixture(t))
-	sh := &Shaper{Pack: testPacker(t)}
+	sh := newTestShaper(t)
 
 	rec := f.get(t, sh, "", "", "")
 	requireStatus(t, rec)
@@ -178,7 +191,7 @@ func TestRawWithoutAPackerIsStillComplete(t *testing.T) {
 func TestRawBrotliAndGzipDecodeIdentically(t *testing.T) {
 	t.Serial()
 	f := newRawFixture(t, buildELFFixture(t))
-	sh := &Shaper{Pack: testPacker(t)}
+	sh := newTestShaper(t)
 
 	identity := f.get(t, sh, "", "", "").Body.Bytes()
 
@@ -193,16 +206,57 @@ func TestRawBrotliAndGzipDecodeIdentically(t *testing.T) {
 	assert.Equal(t, brotliBody, decodeGzip(t, gz.Body.Bytes()), "gzip and brotli must decode identically")
 }
 
-// A zstd client gets the stored stream passed through, whatever the artifact
-// is: no stripping, no packing, no work.
-func TestRawZstdPassthroughWins(t *testing.T) {
+// A cache in front of the server keeps one object for a URL and serves it to
+// every client. So a zstd client of an ELF gets the same stripped, packed
+// program as every other client, and never the stored upload.
+func TestRawZstdOfAnExecutableDecodesToTheServedPayload(t *testing.T) {
 	t.Serial()
 	f := newRawFixture(t, buildELFFixture(t))
-	sh := &Shaper{Pack: testPacker(t)}
+	sh := newTestShaper(t)
+
+	identity := f.get(t, sh, "", "", "").Body.Bytes()
+	require.NotEqual(t, f.upload, identity, "the fixture must be a transformed download")
 
 	rec := f.get(t, sh, "zstd, br, gzip", "", "")
 	assert.Equal(t, "zstd", rec.Header().Get("Content-Encoding"))
-	assert.Equal(t, f.upload, decodeZstd(t, rec.Body.Bytes()))
+	assert.Equal(t, identity, decodeZstd(t, rec.Body.Bytes()), "zstd must decode to the bytes identity serves")
+}
+
+// An upload that is its own payload passes the stored zstd stream through:
+// no work, and a known length.
+func TestRawZstdPassesAPlainUploadThrough(t *testing.T) {
+	t.Serial()
+	upload := bytes.Repeat([]byte("a plain data file, not a program\n"), 2048)
+	f := newRawFixture(t, upload)
+	sh := newTestShaper(t)
+
+	rec := f.get(t, sh, "zstd, br, gzip", "", "")
+	assert.Equal(t, "zstd", rec.Header().Get("Content-Encoding"))
+	assert.Equal(t, strconv.Itoa(rec.Body.Len()), rec.Header().Get("Content-Length"))
+	assert.Equal(t, upload, decodeZstd(t, rec.Body.Bytes()))
+	assert.Empty(t, cacheFiles(t, sh.Cache.Dir()), "a passthrough makes no cache entry")
+}
+
+// A blob the store keeps uncompressed has no zstd stream to pass through. A
+// zstd client must then get a real zstd body, and never the plain bytes under
+// a zstd header.
+func TestRawZstdOfAnUncompressedBlobIsRealZstd(t *testing.T) {
+	t.Serial()
+	upload := bytes.Repeat([]byte("stored with compression off\n"), 2048)
+	f := newRawFixtureIn(t, upload, false)
+	sh := newTestShaper(t)
+
+	for range 2 {
+		rec := f.get(t, sh, "zstd", "", "")
+		require.Equal(t, "zstd", rec.Header().Get("Content-Encoding"))
+		assert.NotEqual(t, upload, rec.Body.Bytes(), "the body must not be the plain upload")
+		assert.Equal(t, upload, decodeZstd(t, rec.Body.Bytes()))
+	}
+	assert.Len(t, cacheFiles(t, sh.Cache.Dir()), 1, "the generated variant is cached once")
+
+	plain := f.get(t, sh, "", "", "")
+	assert.Empty(t, plain.Header().Get("Content-Encoding"))
+	assert.Equal(t, upload, plain.Body.Bytes())
 }
 
 // A cached variant answers every client, and the second request rewrites
@@ -210,92 +264,121 @@ func TestRawZstdPassthroughWins(t *testing.T) {
 func TestRawCacheServesRepeatsWithoutRewriting(t *testing.T) {
 	t.Serial()
 	f := newRawFixture(t, buildELFFixture(t))
-	cache, err := recompress.NewCache(t.TempDir(), 8<<20, 16, time.Hour)
-	require.NoError(t, err)
-	sh := &Shaper{Cache: cache, Pack: testPacker(t)}
+	sh := newTestShaper(t)
+	cache := sh.Cache
 
 	first := f.get(t, sh, "br", "", "")
 	requireStatus(t, first)
 	assert.Equal(t, "br", first.Header().Get("Content-Encoding"))
 
 	entries := cacheFiles(t, sh.Cache.Dir())
-	require.Len(t, entries, 1, "want one cache entry")
-	info, err := os.Stat(filepath.Join(cache.Dir(), entries[0]))
-	require.NoError(t, err)
-	stamp := info.ModTime()
+	require.Len(t, entries, 2, "want the payload and its brotli variant")
+	stamps := map[string]time.Time{}
+	for _, name := range entries {
+		info, err := os.Stat(filepath.Join(cache.Dir(), name))
+		require.NoError(t, err)
+		stamps[name] = info.ModTime()
+	}
 
 	time.Sleep(10 * time.Millisecond)
 	second := f.get(t, sh, "br", "", "")
 	assert.Equal(t, first.Body.String(), second.Body.String())
-	assert.Equal(t, entries, cacheFiles(t, sh.Cache.Dir()), "a hit must not add an entry")
-	info, err = os.Stat(filepath.Join(cache.Dir(), entries[0]))
-	require.NoError(t, err)
-	assert.Equal(t, stamp, info.ModTime(), "a hit must not rewrite the entry")
-}
-
-// The allowance is per IP, and a denied request is still a complete,
-// untransformed download rather than an error or a short body.
-func TestRawThrottleFallsBackToIdentity(t *testing.T) {
-	t.Serial()
-	f := newRawFixture(t, buildELFFixture(t))
-	limiter := recompress.NewLimiter(recompress.LimiterConfig{
-		PerIP: 1, Window: time.Minute, LoadCeiling: 1,
-	}, func() float64 { return 0 })
-	sh := &Shaper{Throttle: limiter, Pack: testPacker(t)}
-
-	first := f.get(t, sh, "br", "", "203.0.113.9")
-	requireStatus(t, first)
-	assert.Equal(t, "br", first.Header().Get("Content-Encoding"))
-
-	second := f.get(t, sh, "br", "", "203.0.113.9")
-	requireStatus(t, second)
-	assert.Empty(t, second.Header().Get("Content-Encoding"), "the allowance is spent")
-	assert.NotEmpty(t, second.Body.Bytes())
-	assert.Equal(t, strconv.Itoa(len(second.Body.Bytes())), second.Header().Get("Content-Length"))
-
-	other := f.get(t, sh, "br", "", "203.0.113.10")
-	requireStatus(t, other)
-	assert.Equal(t, "br", other.Header().Get("Content-Encoding"), "another client still compresses")
-}
-
-// A machine over its load ceiling starts no new recompression, and every
-// download is still complete.
-func TestRawLoadCeilingStopsRecompression(t *testing.T) {
-	t.Serial()
-	f := newRawFixture(t, buildELFFixture(t))
-	limiter := recompress.NewLimiter(recompress.LimiterConfig{
-		PerIP: 100, Window: time.Minute, LoadCeiling: 1,
-	}, func() float64 { return 4 })
-	sh := &Shaper{Throttle: limiter, Pack: testPacker(t)}
-
-	for _, accept := range []string{"br", "gzip"} {
-		rec := f.get(t, sh, accept, "", "203.0.113.9")
-		requireStatus(t, rec)
-		assert.Empty(t, rec.Header().Get("Content-Encoding"))
-		assert.NotEmpty(t, rec.Body.Bytes())
+	assert.Equal(t, strconv.Itoa(second.Body.Len()), second.Header().Get("Content-Length"), "a hit has a known length")
+	assert.ElementsMatch(t, entries, cacheFiles(t, sh.Cache.Dir()), "a hit must not add an entry")
+	for _, name := range entries {
+		info, err := os.Stat(filepath.Join(cache.Dir(), name))
+		require.NoError(t, err)
+		assert.Equal(t, stamps[name], info.ModTime(), "a hit must not rewrite the entry")
 	}
 }
 
-// An APE is offered to the packer once. A refusal serves the upload unchanged,
-// and a repeat download serves the same bytes without trying again.
-func TestRawAPERefusalIsStable(t *testing.T) {
+// The allowance is per IP and covers a pack and a compression alike. A denied
+// compression is still a complete download, uncoded, with a known length.
+func TestRawThrottleFallsBackToIdentity(t *testing.T) {
+	t.Serial()
+	f := newRawFixture(t, buildELFFixture(t))
+	sh := newTestShaper(t)
+	sh.Throttle = recompress.NewLimiter(recompress.LimiterConfig{
+		PerIP: 2, Window: time.Minute, LoadCeiling: 1,
+	}, func() float64 { return 0 })
+
+	first := f.get(t, sh, "br", "", "203.0.113.9")
+	requireStatus(t, first)
+	assert.Equal(t, "br", first.Header().Get("Content-Encoding"), "one pack and one compression fit the allowance")
+	payload := decodeBrotli(t, first.Body.Bytes())
+
+	second := f.get(t, sh, "gzip", "", "203.0.113.9")
+	requireStatus(t, second)
+	assert.Empty(t, second.Header().Get("Content-Encoding"), "the allowance is spent")
+	assert.Equal(t, payload, second.Body.Bytes(), "the fallback is the same payload, uncoded")
+	assert.Equal(t, strconv.Itoa(second.Body.Len()), second.Header().Get("Content-Length"))
+	assert.NotContains(t, second.Header().Get("Cache-Control"), "no-store", "the payload itself is the same bytes")
+
+	again := f.get(t, sh, "br", "", "203.0.113.9")
+	assert.Equal(t, "br", again.Header().Get("Content-Encoding"), "a cached variant costs no allowance")
+
+	other := f.get(t, sh, "gzip", "", "203.0.113.10")
+	requireStatus(t, other)
+	assert.Equal(t, "gzip", other.Header().Get("Content-Encoding"), "another client still compresses")
+}
+
+// A machine over its load ceiling starts no pack and no compression. Every
+// download is still a complete program: the stripped binary, which no cache
+// may keep in place of the packed one.
+func TestRawLoadCeilingStopsPackingAndRecompression(t *testing.T) {
+	t.Serial()
+	f := newRawFixture(t, buildELFFixture(t))
+	counting := &scriptedPacker{}
+	sh := newTestShaper(t)
+	sh.Pack = counting
+	sh.Throttle = recompress.NewLimiter(recompress.LimiterConfig{
+		PerIP: 100, Window: time.Minute, LoadCeiling: 1,
+	}, func() float64 { return 4 })
+
+	for _, accept := range []string{"", "br", "gzip", "zstd"} {
+		rec := f.get(t, sh, accept, "", "203.0.113.9")
+		requireStatus(t, rec)
+		assert.Empty(t, rec.Header().Get("Content-Encoding"))
+		assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+		body := rec.Body.Bytes()
+		assert.True(t, bytes.HasPrefix(body, []byte{0x7f, 'E', 'L', 'F'}))
+		assert.Less(t, len(body), len(f.upload), "the stand-in is the stripped binary")
+		assert.Equal(t, strconv.Itoa(len(body)), rec.Header().Get("Content-Length"))
+	}
+	assert.Zero(t, counting.count(), "no pack starts over the ceiling")
+	assert.Empty(t, cacheFiles(t, sh.Cache.Dir()), "a stand-in is never cached")
+}
+
+// An APE is its own payload. The packer never sees it, so no request copies
+// the whole file to scratch, and a zstd client gets the stored stream.
+func TestRawAPEIsServedAsUploaded(t *testing.T) {
 	t.Serial()
 	ape := append([]byte("MZqFpD"), bytes.Repeat([]byte{0x90}, 8192)...)
 	f := newRawFixture(t, ape)
-	counting := &countingPacker{}
-	sh := &Shaper{Pack: counting}
+	counting := &scriptedPacker{}
+	sh := newTestShaper(t)
+	sh.Pack = counting
 
 	first := f.get(t, sh, "", "", "")
 	second := f.get(t, sh, "", "", "")
-	assert.Equal(t, ape, first.Body.Bytes(), "a refused APE is served byte for byte")
+	assert.Equal(t, ape, first.Body.Bytes(), "an APE is served byte for byte")
 	assert.Equal(t, first.Body.Bytes(), second.Body.Bytes())
-	assert.Equal(t, 1, counting.attempts, "the refusal is remembered")
+	assert.Equal(t, "unavailable", first.Header().Get("X-Debug-Symbols"))
+
+	z := f.get(t, sh, "zstd", "", "")
+	assert.Equal(t, "zstd", z.Header().Get("Content-Encoding"))
+	assert.Equal(t, ape, decodeZstd(t, z.Body.Bytes()))
+
+	assert.Zero(t, counting.count(), "the packer is never asked")
+	scratch, err := os.ReadDir(f.tmp)
+	require.NoError(t, err)
+	assert.Empty(t, scratch, "no request writes the APE to scratch")
 }
 
 func TestRawDebugReturnsTheUpload(t *testing.T) {
 	t.Serial()
 	f := newRawFixture(t, buildELFFixture(t))
-	sh := &Shaper{Pack: testPacker(t)}
+	sh := newTestShaper(t)
 
 	rec := f.get(t, sh, "", "&debug=1", "")
 	requireStatus(t, rec)
@@ -314,14 +397,6 @@ func TestNegotiate(t *testing.T) {
 	assert.Equal(t, codingIdentity, Negotiate("br;q=0"))
 }
 
-type countingPacker struct {
-	attempts int
-}
-
-func (c *countingPacker) Pack(_, _ string) (bool, error) {
-	c.attempts++
-	return false, nil
-}
 
 func requireStatus(t *testing.T, rec *httptest.ResponseRecorder) {
 	t.Helper()

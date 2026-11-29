@@ -128,7 +128,14 @@ func sharedShaper() *Shaper {
 		// Say it once, at startup.
 		slog.Warn("no upx on PATH: downloads are served stripped and not packed")
 	}
-	return &Shaper{Cache: svc.Cache, Throttle: svc.Limiter}
+	return &Shaper{Cache: svc.Cache, Throttle: svc.Limiter, Limits: configuredPackLimits}
+}
+
+// configuredPackLimits reads the packer limits on each use, so a saved
+// setting applies with no restart.
+func configuredPackLimits() PackLimits {
+	c := config.Current()
+	return PackLimits{Wait: c.PackWait, Timeout: c.PackTimeout, Slots: c.PackConcurrency}
 }
 
 func (h *staticHandler) Serve(w http.ResponseWriter, r *http.Request) {
@@ -210,7 +217,11 @@ func (h *staticHandler) Serve(w http.ResponseWriter, r *http.Request) {
 	// does not stop a client replaying the identity tag onto a gzip response.
 	if fmtStr == "raw" {
 		w.Header().Set("Vary", "Accept-Encoding")
-		etag = computeETag(sctx, fmtStr+"-"+string(Negotiate(r.Header.Get("Accept-Encoding"))))
+		variant := ""
+		if q.Get("debug") == "1" {
+			variant = variantDebug
+		}
+		etag = rawETag(sctx, Negotiate(r.Header.Get("Accept-Encoding")), variant)
 	}
 	if match := r.Header.Get("If-None-Match"); match == etag {
 		w.WriteHeader(http.StatusNotModified)
@@ -226,7 +237,17 @@ func (h *staticHandler) Serve(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := f.Serve(w, r, sctx); err != nil {
+		// A chunked body that ends early looks complete. Abort the connection,
+		// so the client sees the failure.
+		if errors.Is(err, errBodyStarted) {
+			panic(http.ErrAbortHandler)
+		}
 		if w.Header().Get("Content-Length") == "" {
+			// The headers describe the artifact, not this error. A cache must not keep the error for the URL.
+			for _, name := range []string{"ETag", "Content-Encoding", "Content-Disposition", "X-Debug-Symbols"} {
+				w.Header().Del(name)
+			}
+			w.Header().Set("Cache-Control", "no-store")
 			http.Error(w, "not found", http.StatusNotFound)
 		}
 		return
@@ -264,12 +285,25 @@ func downloadPrincipal(ctx context.Context) string {
 	return ""
 }
 
+// clientIP is the address of the client, for the throttle and for download
+// attribution.
 func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if i := strings.IndexByte(xff, ','); i >= 0 {
-			return strings.TrimSpace(xff[:i])
+	return clientIPBehind(r, config.Current().TrustedProxyHops)
+}
+
+func clientIPBehind(r *http.Request, hops int) string {
+	var entries []string
+	if hops > 0 {
+		for _, line := range r.Header.Values("X-Forwarded-For") {
+			for _, e := range strings.Split(line, ",") {
+				if e = strings.TrimSpace(e); e != "" {
+					entries = append(entries, e)
+				}
+			}
 		}
-		return strings.TrimSpace(xff)
+	}
+	if len(entries) > 0 {
+		return entries[max(0, len(entries)-hops)]
 	}
 	if host, _, err := net.SplitHostPort(r.RemoteAddr); err == nil {
 		return host
