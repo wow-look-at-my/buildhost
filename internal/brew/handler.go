@@ -22,6 +22,7 @@ import (
 var handler Handler
 
 func init() {
+	repackage.OnPublish(handler.releasePublished)
 	auth.OnReady(func() {
 		handler.DB = auth.DB()
 		handler.Store = auth.Store()
