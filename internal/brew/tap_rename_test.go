@@ -69,7 +69,7 @@ func TestTapHistory_RenamedFormulaKeepsItsName(t *testing.T) {
 	proj, _, _ := seedBrewProject(t, d, store, "myrepo/myapp", "v1-binary")
 	addRelease(t, d, store, proj, "1.1.0", 1001000, db.LatestBranch, "v11-binary")
 
-	_, names, err := h.buildTap(tapRequest(false))
+	_, names, err := h.buildTap(tapRequest(false), nil)
 	require.NoError(t, err)
 	_, err = h.tapHistory(tapRequest(false), names)
 	require.NoError(t, err)

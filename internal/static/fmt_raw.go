@@ -39,7 +39,7 @@ var errBodyStarted = errors.New("static: the response failed after the body star
 // stream through.
 func (f *rawFmt) Serve(w http.ResponseWriter, r *http.Request, ctx ServeContext) error {
 	if ctx.Artifact.StorageKey == "" {
-		return fmt.Errorf("raw format requires an artifact")
+		return fmt.Errorf("raw format requires an artifact: %w", errNotThere)
 	}
 	debug := r.URL.Query().Get("debug") == "1"
 
@@ -307,22 +307,22 @@ func (f *symbolsFmt) Name() string { return "symbols" }
 
 func (f *symbolsFmt) Serve(w http.ResponseWriter, r *http.Request, ctx ServeContext) error {
 	if ctx.Artifact.StorageKey == "" {
-		return fmt.Errorf("symbols format requires an artifact")
+		return fmt.Errorf("symbols format requires an artifact: %w", errNotThere)
 	}
 
 	if !strip.Available() {
-		return fmt.Errorf("debug symbols not available")
+		return fmt.Errorf("debug symbols not available: %w", errNotThere)
 	}
 
 	rc, _, err := ctx.Store.Get(r.Context(), ctx.Artifact.StorageKey)
 	if err != nil {
-		return fmt.Errorf("artifact not found")
+		return errArtifactNotFound
 	}
 
 	dr, dsize, err := strip.StripReaderDebug(rc, ctx.TmpDir)
 	rc.Close()
 	if err != nil {
-		return fmt.Errorf("no debug symbols")
+		return fmt.Errorf("no debug symbols: %v: %w", err, errNotThere)
 	}
 	defer dr.Close()
 

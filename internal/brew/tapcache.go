@@ -22,6 +22,9 @@ var tapCacheTTL = 30 * time.Second
 // tapRefreshWait bounds how long a request that has a tip to serve waits for its lineage's refresh.
 var tapRefreshWait = 2 * time.Second
 
+// tapDigestWait bounds how long a refresh waits for a latest release's digests before it keeps that project's last formula.
+var tapDigestWait = 5 * time.Second
+
 // tapRefresher advances a lineage. A test swaps it to control a refresh's duration.
 var tapRefresher = (*Handler).refreshTapLineage
 

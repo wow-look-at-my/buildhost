@@ -5,6 +5,7 @@ package static
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"os"
@@ -268,8 +269,11 @@ func (s *Shaper) strippedPayload(ctx context.Context, store storage.Storage, art
 
 var (
 	errNotStrippable    = errors.New("static: strip refused the upload")
-	errArtifactNotFound = errors.New("artifact not found")
+	errArtifactNotFound = fmt.Errorf("artifact not found: %w", errNotThere)
 )
+
+// errNotThere marks a failure that means the request names nothing that exists.
+var errNotThere = errors.New("static: nothing to serve")
 
 // stripToFile writes the stripped upload to a temporary file.
 func stripToFile(ctx context.Context, store storage.Storage, key, tmpDir string) (string, error) {

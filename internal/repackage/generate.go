@@ -90,11 +90,14 @@ func (g *Generator) generate(ctx context.Context, format Format, project db.Proj
 	)
 	dlBase := dlServiceURL(baseURL)
 	out, err := rp.Repackage(ctx, Input{
-		Project:     project,
-		Release:     release,
-		Artifact:    artifact,
-		Reader:      reader,
-		Size:        size,
+		Project:  project,
+		Release:  release,
+		Artifact: artifact,
+		Reader:   reader,
+		Size:     size,
+		Reopen: func() (io.ReadCloser, int64, error) {
+			return OpenArtifactStream(ctx, g.store, artifact, g.tmpDir)
+		},
 		TmpDir:      g.tmpDir,
 		BaseURL:     baseURL,
 		CacheSuffix: cacheSuffix,

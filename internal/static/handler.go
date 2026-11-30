@@ -248,7 +248,13 @@ func (h *staticHandler) Serve(w http.ResponseWriter, r *http.Request) {
 				w.Header().Del(name)
 			}
 			w.Header().Set("Cache-Control", "no-store")
-			http.Error(w, "not found", http.StatusNotFound)
+			if errors.Is(err, errNotThere) {
+				http.Error(w, "not found", http.StatusNotFound)
+				return
+			}
+			slog.ErrorContext(r.Context(), "a download failed to generate",
+				"project", project.Name, "version", release.Version, "os", osStr, "arch", archStr, "format", fmtStr, "err", err)
+			http.Error(w, "the download failed to generate", http.StatusInternalServerError)
 		}
 		return
 	}
