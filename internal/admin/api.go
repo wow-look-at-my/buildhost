@@ -12,6 +12,7 @@ import (
 	"github.com/wow-look-at-my/buildhost/internal/auth"
 	"github.com/wow-look-at-my/buildhost/internal/db"
 	"github.com/wow-look-at-my/buildhost/internal/diskusage"
+	"github.com/wow-look-at-my/buildhost/internal/pkgfail"
 	"github.com/wow-look-at-my/buildhost/internal/sites"
 )
 
@@ -28,9 +29,10 @@ func (s *Server) apiSidebar(w http.ResponseWriter, r *http.Request) {
 			"short_commit": s.build.ShortCommit(),
 			"date":         s.build.Date,
 		},
-		"build_age":   s.buildAge(),
-		"cpu_percent": fmt.Sprintf("%.1f%%", cpuPct),
-		"problems":    s.configProblems(),
+		"build_age":        s.buildAge(),
+		"cpu_percent":      fmt.Sprintf("%.1f%%", cpuPct),
+		"problems":         s.configProblems(),
+		"package_failures": pkgfail.List(),
 	}
 
 	if du, err := diskusage.Get(s.conf().DataDir); err == nil && du.Total > 0 {

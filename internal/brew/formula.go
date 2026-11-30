@@ -13,8 +13,10 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/wow-look-at-my/buildhost/internal/db"
+	"github.com/wow-look-at-my/buildhost/internal/pkgfail"
 	"github.com/wow-look-at-my/buildhost/internal/repackage"
 )
 
@@ -29,6 +31,8 @@ const (
 	formulaVersionedCached
 	// formulaHistory is a past release's unversioned formula for the tap history.
 	formulaHistory
+	// formulaTap is the latest formula a tap refresh renders from cached digests; a missing one returns errDigestPending.
+	formulaTap
 )
 
 var errDigestPending = errors.New("tar.gz digest not cached yet")
@@ -91,6 +95,12 @@ func (h *Handler) formulaForRelease(ctx context.Context, project db.Project, rel
 			sum, err = h.cachedTarGZSHA256(ctx, a)
 			if errors.Is(err, errDigestPending) {
 				h.queueDigestFill(project, release, a, baseURL)
+				pending = true
+				continue
+			}
+		case formulaTap:
+			sum, err = h.cachedTarGZSHA256(ctx, a)
+			if errors.Is(err, errDigestPending) {
 				pending = true
 				continue
 			}
@@ -166,13 +176,35 @@ func (h *Handler) tarGZSHA256(ctx context.Context, project db.Project, release d
 	if !errors.Is(err, errDigestPending) {
 		return cached, err
 	}
+	// Every caller that wants the digest of one artifact shares one build. The
+	// platform slots of an APE share it too: their tar.gz bytes are the same.
+	res := h.digests.Do(fmt.Sprintf("%d", a.ID), func() digestOutcome {
+		if sum, err := h.cachedTarGZSHA256(ctx, a); !errors.Is(err, errDigestPending) {
+			return digestOutcome{sum: sum, err: err}
+		}
+		sum, err := tarGZGenerate(h, context.WithoutCancel(ctx), project, release, a, baseURL)
+		return digestOutcome{sum: sum, err: err}
+	})
+	return res.sum, res.err
+}
 
+type digestOutcome struct {
+	sum string
+	err error
+}
+
+// tarGZGenerate builds one tar.gz digest. A test swaps it to control how long a digest takes.
+var tarGZGenerate = (*Handler).generateTarGZSHA256
+
+// generateTarGZSHA256 builds the tar.gz, hashes it and stores the digest.
+func (h *Handler) generateTarGZSHA256(ctx context.Context, project db.Project, release db.Release, a db.PlatformArtifact, baseURL string) (string, error) {
 	tgz, err := h.Gen.GenerateForPlatform(ctx, repackage.FormatTarGZ, project, release, a, baseURL)
 	if err != nil {
 		return "", err
 	}
 	hsh := sha256.New()
-	size, err := io.Copy(hsh, tgz.Reader)
+	// A cancelled context stops the hash. Closing the reader stops the build behind it.
+	size, err := io.Copy(hsh, ctxReader{ctx, tgz.Reader})
 	tgz.Reader.Close()
 	if err != nil {
 		return "", err
@@ -184,26 +216,53 @@ func (h *Handler) tarGZSHA256(ctx context.Context, project db.Project, release d
 	if merr != nil {
 		return sum, nil
 	}
-	if err := h.DB.CreatePackagedArtifact(ctx, a.ID, a.CacheFormat(string(repackage.FormatTarGZ)), a.StorageKey, size, sum, tgz.Filename, string(metaJSON)); err != nil {
-		slog.Warn("cache tar.gz digest", "artifact_id", a.ID, "err", err)
+	// The tar.gz names no platform, so every platform slot of the artifact has these bytes.
+	formats := []string{a.CacheFormat(string(repackage.FormatTarGZ))}
+	if a.CacheSuffix != "" {
+		formats = append(formats, string(repackage.FormatTarGZ))
+	}
+	for _, format := range formats {
+		if err := h.DB.CreatePackagedArtifact(ctx, a.ID, format, a.StorageKey, size, sum, tgz.Filename, string(metaJSON)); err != nil {
+			slog.Warn("cache tar.gz digest", "artifact_id", a.ID, "err", err)
+		}
 	}
 	return sum, nil
 }
 
+// ctxReader stops a read once ctx ends.
+type ctxReader struct {
+	ctx context.Context
+	r   io.Reader
+}
+
+func (c ctxReader) Read(p []byte) (int, error) {
+	if err := c.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return c.r.Read(p)
+}
+
 // cachedTarGZSHA256 returns the cached digest tarGZSHA256 would compute, or
-// errDigestPending when there is none for the current TransformVersion.
+// errDigestPending when there is none for the current TransformVersion. A
+// platform slot with no row of its own takes the artifact's unsuffixed row.
 func (h *Handler) cachedTarGZSHA256(ctx context.Context, a db.PlatformArtifact) (string, error) {
-	_, _, cached, _, metadata, err := h.DB.GetPackagedArtifact(ctx, a.ID, a.CacheFormat(string(repackage.FormatTarGZ)))
-	if errors.Is(err, db.ErrNotFound) {
-		return "", errDigestPending
+	formats := []string{a.CacheFormat(string(repackage.FormatTarGZ))}
+	if a.CacheSuffix != "" {
+		formats = append(formats, string(repackage.FormatTarGZ))
 	}
-	if err != nil {
-		return "", err
+	for _, format := range formats {
+		_, _, cached, _, metadata, err := h.DB.GetPackagedArtifact(ctx, a.ID, format)
+		if errors.Is(err, db.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		if tarGZMetadataTransform(metadata) == repackage.TransformVersion {
+			return cached, nil
+		}
 	}
-	if tarGZMetadataTransform(metadata) != repackage.TransformVersion {
-		return "", errDigestPending
-	}
-	return cached, nil
+	return "", errDigestPending
 }
 
 type digestFill struct {
@@ -218,13 +277,15 @@ type digestFill struct {
 func (h *Handler) queueDigestFill(project db.Project, release db.Release, a db.PlatformArtifact, baseURL string) {
 	h.fillMu.Lock()
 	defer h.fillMu.Unlock()
-	if h.filling[a.ID] {
+	// An APE has one artifact row with a digest per platform slot, so the slot is part of the key.
+	key := fillKey(a)
+	if h.filling[key] {
 		return
 	}
 	if h.filling == nil {
-		h.filling = map[int64]bool{}
+		h.filling = map[string]bool{}
 	}
-	h.filling[a.ID] = true
+	h.filling[key] = true
 	h.fillWG.Add(1)
 	h.fillQueue = append(h.fillQueue, digestFill{project: project, release: release, artifact: a, baseURL: baseURL})
 	if !h.fillRunning {
@@ -245,12 +306,16 @@ func (h *Handler) fillDigests() {
 		h.fillQueue = h.fillQueue[1:]
 		h.fillMu.Unlock()
 
+		target := "release " + job.release.Version
 		if _, err := h.tarGZSHA256(context.Background(), job.project, job.release, job.artifact, job.baseURL); err != nil {
-			slog.Warn("fill tar.gz digest", "project", job.project.Name, "version", job.release.Version, "artifact_id", job.artifact.ID, "err", err)
+			slog.Error("fill tar.gz digest", "project", job.project.Name, "version", job.release.Version, "artifact_id", job.artifact.ID, "err", err)
+			pkgfail.Record("brew", job.project.Name, target, job.release.Version, err)
+		} else {
+			pkgfail.Clear("brew", job.project.Name, target)
 		}
 
 		h.fillMu.Lock()
-		delete(h.filling, job.artifact.ID)
+		delete(h.filling, fillKey(job.artifact))
 		drained := len(h.fillQueue) == 0
 		if drained {
 			h.fillRunning = false
@@ -259,17 +324,27 @@ func (h *Handler) fillDigests() {
 
 		if drained {
 			// The live lineages were built without these releases.
-			h.tapMu.Lock()
-			for key := range h.tapSnaps {
-				h.dropTapLineageLocked(key)
-			}
-			h.tapMu.Unlock()
+			h.markTapLineagesStale()
 		}
 		h.fillWG.Done()
 		if drained {
 			return
 		}
 	}
+}
+
+func fillKey(a db.PlatformArtifact) string {
+	return fmt.Sprintf("%d\x00%s", a.ID, a.CacheSuffix)
+}
+
+// markTapLineagesStale makes the next request of each live lineage refresh
+// it.
+func (h *Handler) markTapLineagesStale() {
+	h.tapMu.Lock()
+	for _, lin := range h.tapSnaps {
+		lin.builtAt = time.Time{}
+	}
+	h.tapMu.Unlock()
 }
 
 // BackfillHistoryDigests queues every uncached tar.gz digest the tap history

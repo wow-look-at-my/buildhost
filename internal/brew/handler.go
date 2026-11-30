@@ -13,6 +13,7 @@ import (
 
 	"github.com/wow-look-at-my/buildhost/internal/auth"
 	"github.com/wow-look-at-my/buildhost/internal/db"
+	"github.com/wow-look-at-my/buildhost/internal/flight"
 	"github.com/wow-look-at-my/buildhost/internal/repackage"
 	"github.com/wow-look-at-my/buildhost/internal/scratch"
 	"github.com/wow-look-at-my/buildhost/internal/storage"
@@ -112,9 +113,12 @@ type Handler struct {
 	// fillMu guards the background tar.gz digest filler (queueDigestFill).
 	fillMu      sync.Mutex
 	fillQueue   []digestFill
-	filling     map[int64]bool
+	filling     map[string]bool
 	fillRunning bool
 	fillWG      sync.WaitGroup
+
+	digests flight.Group[digestOutcome]
+	latest  latestDigests
 }
 
 func (h *Handler) ServeFormula(w http.ResponseWriter, r *http.Request) {

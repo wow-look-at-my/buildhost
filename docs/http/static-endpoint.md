@@ -32,6 +32,10 @@ A brotli, gzip. It generated zstd variant streams to the client while it is writ
 
 A failure after that aborts the connection, because a chunked body that ends early looks complete.
 
+## Error answers
+
+A request that names nothing that exists is a 404: no release, no artifact for the platform, no stored blob, no debug symbols. A format reports that case by wrapping `errNotThere`. Every other failure to produce a download, a package that exists and fails to generate among them, is a 500. The handler logs it at error level with the project, the version, the platform, the format and the error. Every error answer carries `Cache-Control: no-store` and none of the artifact's headers, so no cache keeps it for the URL. A repackaged stream that fails before its first byte is a 500 too.
+
 ## The cache of packed binaries and compressed responses
 
 Packed binaries and generated variants live on disk under the scratch root (`<scratch root>/buildhost-recompress`) in `internal/recompress`. Each entry's key covers the artifact's storage key, the payload transform version, the coding and the debug flag. One artifact's bytes can never be served for another. Writes are atomic: a temporary file is renamed into place at mode 0600, so a reader never sees a partial body. A live entry is never rewritten. A repeated download reads the same bytes.

@@ -15,6 +15,19 @@ export interface SidebarData {
     disk_used: string;
     disk_total: string;
     problems: string[];
+    package_failures: PackageFailure[];
+}
+
+// PackageFailure is a package an index left out because it failed to build.
+export interface PackageFailure {
+    index: string;
+    project: string;
+    target?: string;
+    version: string;
+    error: string;
+    since: string;
+    last: string;
+    count: number;
 }
 
 export interface DashboardStats {

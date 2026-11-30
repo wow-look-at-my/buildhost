@@ -150,6 +150,8 @@ type siteRow struct {
 
 // installInfo holds copy-pasteable commands for fetching a project. Commands
 type installInfo struct {
+	// Private marks the commands of a private project: each sends a token.
+	Private   bool
 	HasBinary bool
 	Curl      string
 	Brew      string
@@ -158,7 +160,8 @@ type installInfo struct {
 	Docker    string
 }
 
-func buildProjectView(r *http.Request, p *db.Project, rels []db.ReleaseSummary, sites []db.Site, latestHasBinary bool, latestVersion string) projectView {
+// formula is the project's formula name in the authenticated tap.
+func buildProjectView(r *http.Request, p *db.Project, rels []db.ReleaseSummary, sites []db.Site, latestHasBinary bool, latestVersion, formula string) projectView {
 	v := projectView{
 		SiteName:    siteName,
 		Name:        p.Name,
@@ -203,6 +206,9 @@ func buildProjectView(r *http.Request, p *db.Project, rels []db.ReleaseSummary, 
 
 	if latestVersion != "" {
 		v.Install = buildInstallInfo(r, p.Name, latestVersion, latestHasBinary)
+		if p.IsPrivate {
+			v.Install = buildPrivateInstallInfo(r, p.Name, latestVersion, latestHasBinary, formula)
+		}
 	}
 	return v
 }
