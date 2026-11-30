@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/wow-look-at-my/buildhost/internal/auth"
 	"github.com/wow-look-at-my/buildhost/internal/db"
+	"github.com/wow-look-at-my/buildhost/internal/pkgfail"
 	"github.com/wow-look-at-my/buildhost/internal/repackage"
 	"github.com/wow-look-at-my/buildhost/internal/static"
 )
@@ -55,14 +57,27 @@ type indexEntry struct {
 	pool    string
 }
 
-// packages renders the Packages index of one architecture: the entry of each project, in order.
+// packages renders the Packages index of one architecture: the entry of each
+// project, in order. The scope lists many projects, so it leaves a project
+// that fails out and lists the rest. A project's own repository lists one
+// project, so its failure fails the answer: an empty index tells apt the
+// package does not exist.
 func (idx aptIndex) packages(debArch string) (string, error) {
 	var b strings.Builder
 	for _, e := range idx.entries {
 		entry, err := idx.h.packagesEntry(idx.ctx, e.project, e.release, debArch, idx.baseURL, e.pool)
 		if err != nil {
-			return "", err
+			pkgfail.Record("apt", e.project.Name, "linux/"+goArchFromDeb(debArch), e.release.Version, err)
+			if !idx.scoped {
+				slog.ErrorContext(idx.ctx, "apt index failed", "index", idx.label, "project", e.project.Name,
+					"version", e.release.Version, "arch", debArch, "err", err)
+				return "", err
+			}
+			slog.ErrorContext(idx.ctx, "apt index left a project out", "index", idx.label, "project", e.project.Name,
+				"version", e.release.Version, "arch", debArch, "err", err)
+			continue
 		}
+		pkgfail.Clear("apt", e.project.Name, "linux/"+goArchFromDeb(debArch))
 		b.WriteString(entry)
 	}
 	return b.String(), nil

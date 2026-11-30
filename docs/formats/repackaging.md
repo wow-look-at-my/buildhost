@@ -10,7 +10,11 @@ On-demand repackaging and stripping (tar.gz, tar.xz, tar.zst, zip, deb, brew, np
 
 The body is chunk-encoded. `OpenArtifactStream` binds the reader, optionally stripped, to its exact size. A tar, ar or npm header can therefore never disagree with the body. `ChainClose` ties the input stream's lifetime to the output reader, so a lazily-read pipe keeps its source open until the consumer is done.
 
-deb spools only the *compressed* data.tar.gz member to a temp under `Input.TmpDir`, to learn its `ar` length. It also materializes `projects.create_service` for a binary-kind artifact. data.tar gains `/usr/lib/systemd/user/<pkg>.service`. That unit is crash-only, with `Restart=on-failure` and After, PartOf. WantedBy set to graphical-session.target, per systemd.special(7). control.tar gains postinst and prerm maintainer scripts.
+deb needs no scratch space. The `ar` header of data.tar.gz names the member's exact length. The deb reads the artifact twice. The first pass compresses the member into a counter. The second pass, from `Input.Reopen`, streams the same bytes, because the compression is deterministic. A second pass of another length fails the stream rather than sending a member that disagrees with its header.
+
+The cost is a second compression of the artifact. A public deb sits behind the CDN with an immutable URL, and the apt digest of a deb is computed once per input set (`docs/formats/apt.md`). The second pass runs rarely. A space of the spool cost scratch equal to the compressed member on every concurrent build. A full scratch made the package of a large artifact impossible to build. It also materializes `projects.create_service` for a binary-kind artifact.
+
+data.tar gains `/usr/lib/systemd/user/<pkg>.service`. That unit is crash-only, with `Restart=on-failure` and After, PartOf. WantedBy set to graphical-session.target, per systemd.special(7). control.tar gains postinst and prerm maintainer scripts.
 
 `systemctl --global enable` at configure writes pure /etc/systemd/user symlinks. They go active at each user's NEXT graphical login. A best-effort `systemctl --user -M "$SUDO_USER"@ start` covers the live session. prerm runs `--global disable` on remove. Everything is guarded and `||`-true, so a host with no systemctl never leaves the package unconfigured.
 

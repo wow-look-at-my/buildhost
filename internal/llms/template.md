@@ -190,14 +190,13 @@ brew install pazer/build/go-toolchain
 
 For a private project, tap the authenticated tap instead. It contains every public formula, plus the private projects the token can read. The token goes in the git config as an HTTP Basic `Authorization` header, scoped to the authenticated tap's URL. Never put it in the tap URL: git then reports a redirect on every fetch, and Homebrew rewrites the tap remote without the token. The authenticated tap replaces the public one under the same name. `brew tap --custom-remote` taps it fresh or repoints an existing public tap, and `brew update-reset` moves the checkout onto its unrelated history.
 
-Installed formulae stay installed. Never run `brew untap --force pazer/build`, which uninstalls every formula from the tap. Also export `HOMEBREW_BUILDHOST_TOKEN`, so the formula's download strategy can authenticate the artifact fetch. The `?token=` query parameter does not work with `brew tap`, because git appends its own path segments after the query string. Here is an example for a private project named `myrepo/myapp`:
+Installed formulae stay installed. Never run `brew untap --force pazer/build`, which uninstalls every formula from the tap. The same git config header authenticates the artifact downloads: a private formula's download strategy reads it from git. `HOMEBREW_BUILDHOST_TOKEN`, when exported, takes precedence. The `?token=` query parameter does not work with `brew tap`, because git appends its own path segments after the query string. Here is an example for a private project named `myrepo/myapp`:
 
 ```
 brew trust "__BREW_URL__/private/tap.git"
 git config --global "http.__BREW_URL__/private/.extraHeader" "Authorization: Basic $(printf 'x:%s' "$TOKEN" | base64 | tr -d '\n')"
 brew tap --custom-remote pazer/build "__BREW_URL__/private/tap.git"
 brew update-reset "$(brew --repository pazer/build)"
-export HOMEBREW_BUILDHOST_TOKEN="$TOKEN"
 brew install pazer/build/myrepo
 ```
 
@@ -310,6 +309,6 @@ GET    /healthz                                                              hea
 
 - Resolve to a concrete version before you call the static endpoint. It rejects `v=latest` with HTTP 400.
 - An upload larger than server-info's `max_direct_upload_bytes` must use a chunked upload session. See "Publishing with the REST API". The proxy in front of the server rejects a single request that big before it reaches buildhost.
-- For a private project, send the auth token on every request. The APT, npm and OCI endpoints accept it directly. Homebrew needs the authenticated tap plus `HOMEBREW_BUILDHOST_TOKEN`. See "Package managers".
+- For a private project, send the auth token on every request. The APT, npm and OCI endpoints accept it directly. Homebrew needs the authenticated tap, with the token in the git config header. See "Package managers".
 - `GET __BASE_URL__/healthz` returns 200 when the server and its database are reachable. Ask the apex: the service subdomains and the site-domain hosts answer it with 404.
 - The human-readable README is the authoritative reference for configuration, OIDC auto-provisioning, and deployment.

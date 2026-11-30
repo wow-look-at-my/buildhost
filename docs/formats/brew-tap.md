@@ -28,7 +28,9 @@ The route then serves a tap scoped to the credential. That tap holds every publi
 
 A credentialed request to plain `/tap.git` is likewise served in place, rather than redirected. A redirect drops the credential mid-flight.
 
-A private formula carries `repackage.BrewPrivateStrategy` inline, guarded by `unless defined?`. `brew extract` copies a formula into a tap that has no `lib/`. The formula cannot require a file from this tap. It downloads `using: BuildhostCurlDownloadStrategy`. That strategy sends `Authorization: Bearer $HOMEBREW_BUILDHOST_TOKEN`. The `HOMEBREW_` prefix is mandatory, because Homebrew scrubs every other env var before formula code runs.
+A private formula carries `repackage.BrewPrivateStrategy` inline, guarded by `unless defined?`. `brew extract` copies a formula into a tap that has no `lib/`. The formula cannot require a file from this tap. It downloads `using: BuildhostCurlDownloadStrategy` (`internal/repackage/brew-private-strategy.rb`). That strategy sends `Authorization: Bearer $HOMEBREW_BUILDHOST_TOKEN` when the variable is set. Otherwise it sends the `Authorization` header git sends to the authenticated tap, from `git config --get-urlmatch http.extraHeader <brew URL>/private/tap.git`. That is the header the documented flow stores, so one credential serves the tap and the downloads. The tap URL is the download URL's host with `dl.` turned to `brew.`. With neither, the fetch fails and names both ways.
+
+Homebrew's `bin/brew` passes a formula only `HOME`, `PATH`, a few terminal and proxy variables, and every `HOMEBREW_` variable. `git config` therefore finds `~/.gitconfig`, but not a git config that `XDG_CONFIG_HOME` or `GIT_CONFIG_GLOBAL` moved elsewhere. A user whose config lives there exports `HOMEBREW_BUILDHOST_TOKEN` instead. The download runs in the main brew process, before the build sandbox, so the sandbox does not hide the config. `TestBrewPrivateStrategy_*` runs the strategy in Ruby against a git config. The `homebrew-private` e2e suite runs the documented flow with no `HOMEBREW_BUILDHOST_TOKEN`.
 
 The tap itself never embeds a token. The authenticated dl redirect completes the chain with its signed-token Location.
 
@@ -131,6 +133,24 @@ The in-memory layer, in `tapcache.go`, is now a rebuild-rate gate plus an open `
 A re-check renders every visible project's formula and every past release's history formula. It costs seconds on a busy registry. It runs off the request path. `awaitTapLineage` starts at most one refresh per lineage directory (`Handler.tapRefreshes`), detached from the request's cancellation and outside `tapMu`. A lineage with no tip yet waits for that refresh. A lineage with a tip waits at most `tapRefreshWait`, then serves the tip it already has, and the next request gets the new one.
 
 Only a slow refresh serves the tip.
+
+One project never holds the others back. A project whose latest formula fails to render keeps the formula the lineage's tip already holds for its path (`tipFile`, `tapkeep.go`). A project with none is left out. The failure is logged at error level with the project. The version and the error, and the admin dashboard's banner names it (`internal/pkgfail`) until the project renders again. A past release that fails to render is left out of the history and logged.
+
+`TestTapRefresh_ABrokenProjectHoldsNoOtherBack` guards it.
+
+A refresh never builds a digest. It renders each latest formula from cached digests (`formulaTap`). A project whose latest release has no digest yet gets a latest-digest job (`latest.go`), and the refresh waits at most `tapDigestWait` for those jobs. A digest that lands in that time is in this refresh. A slower one keeps its project's last formula, and every other project advances at once. When the job lands it marks the live lineages stale, so the next request names the new release.
+
+One project that publishes a large artifact every minute therefore never holds another project back. `TestTapRefresh_ASlowDigestHoldsNoOtherProjectBack` guards it.
+
+There is one job per project. A newer release supersedes the release its job builds: the job cancels the build in progress. The job starts on the newest one. A project that publishes faster than its digest builds still lands on its newest release rather than working through a queue. At most `latestDigestSlots` jobs build at once. A slow project holds one slot and the next project builds in another.
+
+A job that fails is logged and shown on the admin dashboard. The next refresh starts it again. `TestTapRefresh_ANewerReleaseSupersedesAnUnfinishedDigest` guards it. The history never queues a project's latest release on the background filler, because the job owns it.
+
+The tar.gz names no platform: its entry is the project name, so every platform slot of an APE has the same bytes. One build serves every slot. It writes the slot's row and the artifact's unsuffixed `tar.gz` row, and a slot with no row of its own reads the unsuffixed one. `TestTapRefresh_AnAPEIsHashedOnceForAllItsPlatforms` guards it. Concurrent builds of one artifact for the filler and the single-formula route share one generation (`internal/flight`).
+
+When the filler drains, it marks every live lineage stale rather than dropping it, so the next request refreshes. The entry keeps the error of its last refresh: a lineage whose refresh fails keeps answering that error. This happens while the next refresh runs, and never falls back to its old tip in silence. `TestTapLineage_StaleMarkKeepsTheLastError` guards it.
+
+The tip commit's date is the epoch on purpose. Every commit carries a zero timestamp, so its sha depends only on its content.
 
 A failed refresh is an `errTapBuild` 500 for every request that waits on it. Every later request gets the same 500 until the next refresh succeeds, one `tapCacheTTL` later. `TestTapRefresh_FailureWithTipIsAnError` and `TestTapRefresh_FailureWithoutTipIsAnError` guard it. `TestServeUploadPack_FlushesBeforePackAssembly` guards the early flush. A refresh that once ran inside the request, under the global mutex, took longer than the CDN's origin timeout, and `brew update` failed with a 524.
 

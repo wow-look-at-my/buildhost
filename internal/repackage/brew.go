@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	_ "embed"
 	"fmt"
 	"io"
 	neturl "net/url"
@@ -110,30 +111,9 @@ func brewInstallName(project string) string {
 // BrewPrivateStrategy is the Ruby download strategy every private formula
 // carries inline. An extracted formula lands in another tap, so it cannot
 // require a file from this.
-const BrewPrivateStrategy = `# Download strategy for private buildhost projects: sends the token from
-# HOMEBREW_BUILDHOST_TOKEN as a Bearer Authorization header on the download
-# request. buildhost redirects private downloads with a short-lived signed
-# token in the Location, so the followed redirect needs no header.
-unless defined?(BuildhostCurlDownloadStrategy)
-  class BuildhostCurlDownloadStrategy < CurlDownloadStrategy
-    def initialize(url, name, version, **meta)
-      token = ENV["HOMEBREW_BUILDHOST_TOKEN"].to_s
-      unless token.empty?
-        meta = meta.merge(headers: Array(meta[:headers]) + ["Authorization: Bearer #{token}"])
-      end
-      super(url, name, version, **meta)
-    end
-
-    def fetch(timeout: nil)
-      if ENV["HOMEBREW_BUILDHOST_TOKEN"].to_s.empty?
-        raise "HOMEBREW_BUILDHOST_TOKEN is not set; export a buildhost token " \
-              "with read access to this project, then retry."
-      end
-      super
-    end
-  end
-end
-`
+//
+//go:embed brew-private-strategy.rb
+var BrewPrivateStrategy string
 
 type brewData struct {
 	ClassName       string
