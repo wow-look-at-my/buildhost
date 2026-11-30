@@ -32,7 +32,9 @@ A public, read-only browse frontend on the main domain, with no subdomain. Go `h
 
 A project or release page registers through `auth.Handle` with `auth.HiddenReadAccess`. The shared `requireProject` middleware, the single home of project-auth, therefore enforces visibility. It returns a **`404`** and never a `401` for a private project the viewer may not see. That is indistinguishable from a project that does not exist, which is the GitHub style, and it leaks no existence. A read-scoped token authorized for the project reveals it. Only a published release is shown.
 
-A download link points at the `dl` subdomain (`dl.{host}/{project}?v=&os=&arch=&fmt=`). An install snippet mirrors llms.txt. The page handlers relax the global `default-src 'none'` CSP just enough for the one same-origin stylesheet (`style-src 'self'`). No `script-src` is ever emitted. It self-registers through init() for the routes and OnReady for the DB. It is distinct from `internal/admin/`, the authenticated admin SPA on a separate port.
+A download link points at the `dl` subdomain (`dl.{host}/{project}?v=&os=&arch=&fmt=`). An install snippet mirrors llms.txt. A private project's page (`private_install.go`) says the project is private and gives the commands that send `$TOKEN`. This covers the authenticated Homebrew tap under the formula's tap name, the token form of the APT installer and the npm `_authToken`. This also covers a curl with a Bearer header and a `docker login`. The public tap, APT repository and npm registry never list such a project.
+
+The page answers 404 to a viewer who cannot read the project. It names nothing to anyone else. The page handlers relax the global `default-src 'none'` CSP just enough for the one same-origin stylesheet (`style-src 'self'`). No `script-src` is ever emitted. It self-registers through init() for the routes and OnReady for the DB. It is distinct from `internal/admin/`, the authenticated admin SPA on a separate port.
 
 ## internal/llms
 

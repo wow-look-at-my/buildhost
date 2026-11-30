@@ -1,9 +1,12 @@
 package static
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/wow-look-at-my/buildhost/internal/db"
+	"github.com/wow-look-at-my/buildhost/internal/repackage"
 )
 
 // failingFmt is a format that fails before or after its first body byte.
@@ -60,10 +64,85 @@ func TestServeErrorCarriesNoArtifactHeaders(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.Serve(rec, req)
 
-	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Equal(t, http.StatusInternalServerError, rec.Code, "a failure to generate is not an absence")
 	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 	assert.Empty(t, rec.Header().Get("ETag"))
 	assert.Empty(t, rec.Header().Get("Content-Encoding"))
+	assert.Empty(t, rec.Header().Get("Content-Disposition"))
+}
+
+// absentFmt is a format whose answer is that the thing does not exist.
+type absentFmt struct{}
+
+func (absentFmt) Name() string { return "test-absent" }
+
+func (absentFmt) Serve(http.ResponseWriter, *http.Request, ServeContext) error {
+	return fmt.Errorf("no debug symbols: %w", errNotThere)
+}
+
+func TestServeAbsenceIsNotFound(t *testing.T) {
+	t.Serial("it registers a format in the package registry")
+	RegisterFmt(absentFmt{})
+	h, req := failingRequest(t, "test-absent")
+	rec := httptest.NewRecorder()
+	h.Serve(rec, req)
+
+	assert.Equal(t, http.StatusNotFound, rec.Code)
+	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+}
+
+// failingRepackager fails before it writes a byte, like a deb whose data member cannot be built.
+type failingRepackager struct{}
+
+func (failingRepackager) Format() repackage.Format    { return "test-repackage-fails" }
+func (failingRepackager) Applicable(db.Artifact) bool { return true }
+func (failingRepackager) Repackage(context.Context, repackage.Input) (*repackage.Output, error) {
+	return nil, errors.New("write data: no space left on device")
+}
+
+func TestServeGenerationFailureIsLoggedServerError(t *testing.T) {
+	t.Serial("it registers a format and swaps the default logger")
+	repackage.Register(failingRepackager{})
+	RegisterRepackageFmt("test-repackage-fails")
+	var logs bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(prev) })
+
+	h, req := failingRequest(t, "test-repackage-fails")
+	rec := httptest.NewRecorder()
+	h.Serve(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
+	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
+	assert.NotContains(t, rec.Body.String(), "not found")
+	line := logs.String()
+	assert.Contains(t, line, "level=ERROR")
+	assert.Contains(t, line, "project=myapp")
+	assert.Contains(t, line, "version=1.0.0")
+	assert.Contains(t, line, "format=test-repackage-fails")
+	assert.Contains(t, line, "no space left on device")
+}
+
+type lateFailingRepackager struct{}
+
+func (lateFailingRepackager) Format() repackage.Format    { return "test-repackage-stream-fails" }
+func (lateFailingRepackager) Applicable(db.Artifact) bool { return true }
+func (lateFailingRepackager) Repackage(context.Context, repackage.Input) (*repackage.Output, error) {
+	pr, pw := io.Pipe()
+	pw.CloseWithError(errors.New("compress: disk full"))
+	return &repackage.Output{Reader: pr, Filename: "x.bin", Size: repackage.SizeUnknown}, nil
+}
+
+func TestServeStreamFailureBeforeFirstByteIsServerError(t *testing.T) {
+	t.Serial("it registers a format in the package registry")
+	repackage.Register(lateFailingRepackager{})
+	RegisterRepackageFmt("test-repackage-stream-fails")
+	h, req := failingRequest(t, "test-repackage-stream-fails")
+	rec := httptest.NewRecorder()
+	h.Serve(rec, req)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 	assert.Empty(t, rec.Header().Get("Content-Disposition"))
 }
 

@@ -14,7 +14,9 @@ The gzip header fields and the member order are fixed. The input is content-addr
 
 The deb bytes, unlike a tar.gz, also bake in MUTABLE project state. Each row's `metadata` therefore records a fingerprint of exactly those inputs (`{"inputs_sha256": ...}`, `debDigestFingerprint`). A mismatch reads as a miss and refills the row in place. An operator who flips create_service through the project PATCH, with no new release, causes one. Without that, the row keeps a stale digest, and apt rejects every pool download against it.
 
-It is `packagesEntry` in `packages.go`, consumed by `computePackagesHashes` in `release.go`. The signed hashes therefore always describe exactly the served index bytes. A digest failure surfaces as a 500 on both routes. Before the cache it fell back silently to the RAW upload's size and sha, which are values apt can never verify a download against.
+It is `packagesEntry` in `packages.go`, consumed by `packagesHashes` in `release.go`. The signed hashes therefore always describe exactly the served index bytes. A digest failure in a project's own repository is a 500 on both routes, and is logged at error level with the project and the error. An empty index there tells apt the package does not exist.
+
+Concurrent requests for one uncached digest share one generation (`flight.go`). It runs detached from the request that started it, so a client that hangs up wastes nothing. `buildhost serve` fills the digest of every project's latest release at start, one at a time, off the request path (`BackfillDigests`, `backfill.go`). That covers the first request after a `TransformVersion` change. A cold request builds only the debs its index lists that are still uncached: one deb for a project's own repository. A deb build is compression passes over the artifact (see `docs/formats/repackaging.md`), so a 32 MB artifact costs about a second.
 
 ## Depends
 
@@ -49,5 +51,7 @@ A private project passes a read token through `BUILDHOST_TOKEN`. The installer t
 `aptIndex` (`packages.go`) is a repository: its projects, each at its latest release, its Release label, and its cache policy. A project repository and the scope share `packagesEntry`, the Release hashing and the signer. The scope puts each project's debs under `pool/<project>/`, because projects can share a version. Every scoped answer carries `Cache-Control: private, no-store` and `Vary: Authorization`. A pool request for a private project redirects with a signed, short-lived download token (`static.SignedURL`). The credential for the apt host is therefore the only one a client needs.
 
 A public project's deb redirects unsigned.
+
+A project in the scope whose entry fails is left out of that answer. The rest are listed. The omission is logged at error level with the project, the version, the architecture and the error. The admin dashboard's banner names it on every page (`internal/pkgfail`) until the project builds again. One project that cannot be packaged therefore never takes `apt-get update` down for every other package.
 
 These are more specific than `/{path...}`, so a project named exactly `private` has no per-project repository.

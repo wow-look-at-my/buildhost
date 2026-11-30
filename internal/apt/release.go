@@ -94,7 +94,7 @@ type hashEntry struct {
 // index's renderer -- the one servePackages serves -- and hashes the rendered
 // bytes. The Release/InRelease SHA256 lines can never disagree
 func packagesHashes(idx aptIndex) ([]hashEntry, error) {
-	arches := []string{"amd64", "arm64", "i386", "armhf"}
+	arches := debArches
 	var entries []hashEntry
 
 	for _, arch := range arches {
