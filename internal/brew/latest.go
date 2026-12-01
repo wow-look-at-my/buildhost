@@ -11,6 +11,7 @@ import (
 
 	"github.com/wow-look-at-my/buildhost/internal/db"
 	"github.com/wow-look-at-my/buildhost/internal/pkgfail"
+	"github.com/wow-look-at-my/buildhost/internal/repackage"
 )
 
 // latestDigestSlots bounds how many latest-release digests build at once.
@@ -119,6 +120,29 @@ func (h *Handler) runLatestJob(projectID int64, job *latestJob) {
 			return
 		}
 	}
+}
+
+// releasePublished starts the digests of a release that is now its project's
+// latest. The first tap request after a publish then finds them built.
+func (h *Handler) releasePublished(ctx context.Context, project db.Project, release db.Release) {
+	if !repackage.BrewEligibleProjectName(project.Name) {
+		return
+	}
+	ctx = context.WithoutCancel(ctx)
+	latest, err := h.DB.GetLatestRelease(ctx, project.ID)
+	if errors.Is(err, db.ErrNotFound) || (err == nil && latest.ID != release.ID) {
+		return
+	}
+	var artifacts []db.PlatformArtifact
+	if err == nil {
+		artifacts, err = h.DB.ListArtifactsByPlatform(ctx, latest.ID)
+	}
+	if err != nil {
+		slog.ErrorContext(ctx, "brew tap: the digests of a published release did not start", "project", project.Name,
+			"version", release.Version, "err", err)
+		return
+	}
+	h.wantLatestDigests(project, *latest, artifacts, "")
 }
 
 // awaitDigests waits until every channel closes, or until max passes.

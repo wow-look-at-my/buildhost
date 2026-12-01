@@ -110,6 +110,52 @@ func TestTapRefresh_ASlowDigestHoldsNoOtherProjectBack(t *testing.T) {
 	assert.Equal(t, 1, gate.count("appa@1.1.0"))
 }
 
+// A publish builds the digest itself, so the first tap request after it names the new release.
+func TestTapRefresh_APublishBuildsTheDigestBeforeAnyTapRequest(t *testing.T) {
+	t.Serial("it swaps the digest builder and the tap timings")
+	fastTapTimings(t)
+	h, d, store := setupTest(t)
+	a, _, _ := seedBrewProject(t, d, store, "appa", "appa-binary")
+	tapTip(t, h)
+
+	// A digest slower than tapDigestWait: a refresh that starts it keeps the last formula.
+	old := tapGenerateSwap(func(h *Handler, ctx context.Context, p db.Project, r db.Release, pa db.PlatformArtifact, base string) (string, error) {
+		time.Sleep(4 * tapDigestWait)
+		return h.generateTarGZSHA256(ctx, p, r, pa, base)
+	})
+	t.Cleanup(func() { tapGenerateSwap(old) })
+
+	rel := addRelease(t, d, store, a, "1.1.0", 1001000, db.LatestBranch, "appa-v11")
+	h.releasePublished(context.Background(), *a, *rel)
+	require.Eventually(t, func() bool {
+		h.latest.mu.Lock()
+		defer h.latest.mu.Unlock()
+		return len(h.latest.jobs) == 0
+	}, 5*time.Second, 5*time.Millisecond, "the publish starts the digest job and it ends")
+
+	require.Equal(t, http.StatusOK, getTap(t, h, "git.example.com", "info/refs").Code)
+	data, ok := tipFile(lineageDir(h), "Formula/appa.rb")
+	require.True(t, ok)
+	assert.Equal(t, "1.1.0", versionOf(data), "one tap request after the publish names the new release")
+}
+
+// A publish on another branch is not the project's latest, so it starts no digest.
+func TestReleasePublished_ABranchReleaseStartsNoDigest(t *testing.T) {
+	t.Serial("it swaps the digest builder")
+	h, d, store := setupTest(t)
+	a, _, _ := seedBrewProject(t, d, store, "appa", "appa-binary")
+	gate := newDigestGate(t)
+
+	rel := addRelease(t, d, store, a, "1.1.0", 1001000, "feature", "appa-feature")
+	h.releasePublished(context.Background(), *a, *rel)
+
+	h.latest.mu.Lock()
+	jobs := len(h.latest.jobs)
+	h.latest.mu.Unlock()
+	assert.Zero(t, jobs)
+	assert.Zero(t, gate.count("appa@1.1.0"))
+}
+
 // Releases published during one digest do not queue behind it: the newest one supersedes the rest.
 func TestTapRefresh_ANewerReleaseSupersedesAnUnfinishedDigest(t *testing.T) {
 	t.Serial("it swaps the digest builder and the tap timings")
