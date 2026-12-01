@@ -109,8 +109,23 @@ func NewOrchestrator(store storage.Storage, database *db.DB) *Orchestrator {
 	return &Orchestrator{Store: store, DB: database}
 }
 
-func (o *Orchestrator) PublishRelease(ctx context.Context, _ db.Project, release db.Release) error {
-	return o.DB.PublishRelease(ctx, release.ID)
+// publishHooks run after a release is published. A format registers one in init().
+var publishHooks []func(ctx context.Context, project db.Project, release db.Release)
+
+// OnPublish registers fn to run after each release is published.
+func OnPublish(fn func(ctx context.Context, project db.Project, release db.Release)) {
+	publishHooks = append(publishHooks, fn)
+}
+
+func (o *Orchestrator) PublishRelease(ctx context.Context, project db.Project, release db.Release) error {
+	if err := o.DB.PublishRelease(ctx, release.ID); err != nil {
+		return err
+	}
+	release.Published = true
+	for _, hook := range publishHooks {
+		hook(ctx, project, release)
+	}
+	return nil
 }
 
 // TransformVersion tags every cached digest. Skip the bump and a stale digest is served forever.
