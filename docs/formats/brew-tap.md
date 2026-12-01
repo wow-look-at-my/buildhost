@@ -140,6 +140,8 @@ One project never holds the others back. A project whose latest formula fails to
 
 A refresh never builds a digest. It renders each latest formula from cached digests (`formulaTap`). A project whose latest release has no digest yet gets a latest-digest job (`latest.go`), and the refresh waits at most `tapDigestWait` for those jobs. A digest that lands in that time is in this refresh. A slower one keeps its project's last formula, and every other project advances at once. When the job lands it marks the live lineages stale, so the next request names the new release.
 
+A publish starts that job itself. `repackage.OnPublish` runs `releasePublished` when a release becomes its project's latest. The digest is then built before a tap request asks for it, and the first `brew update` after a publish names the new release. `TestTapRefresh_APublishBuildsTheDigestBeforeAnyTapRequest` guards it.
+
 One project that publishes a large artifact every minute therefore never holds another project back. `TestTapRefresh_ASlowDigestHoldsNoOtherProjectBack` guards it.
 
 There is one job per project. A newer release supersedes the release its job builds: the job cancels the build in progress. The job starts on the newest one. A project that publishes faster than its digest builds still lands on its newest release rather than working through a queue. At most `latestDigestSlots` jobs build at once. A slow project holds one slot and the next project builds in another.
