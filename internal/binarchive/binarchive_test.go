@@ -4,6 +4,7 @@ import (
 	"archive/tar"
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -230,6 +231,29 @@ func TestLimits(t *testing.T) {
 	_, err = WriteFromTar(f2, tar.NewReader(bytes.NewReader(raw)), Limits{MaxTotalSize: 2})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "exceeds 2 bytes")
+}
+
+// noRoom is a file that refuses every write.
+type noRoom struct{}
+
+func (noRoom) Write([]byte) (int, error)      { return 0, os.ErrPermission }
+func (noRoom) Seek(int64, int) (int64, error) { return 0, nil }
+
+// A caller tells its own failed write from a tar it must refuse, so both are different errors.
+func TestAWriteFailureIsAWriteErrorAndALimitIsNot(t *testing.T) {
+	raw := makeTar(t, map[string]string{"a": "1", "b": "2", "c": "3"})
+
+	_, err := WriteFromTar(noRoom{}, tar.NewReader(bytes.NewReader(raw)), Limits{})
+	var werr *WriteError
+	require.ErrorAs(t, err, &werr)
+	assert.ErrorIs(t, err, os.ErrPermission, "the error keeps what the file said")
+
+	f, ferr := os.CreateTemp(t.TempDir(), "archive-*")
+	require.NoError(t, ferr)
+	defer f.Close()
+	_, err = WriteFromTar(f, tar.NewReader(bytes.NewReader(raw)), Limits{MaxEntries: 2})
+	require.Error(t, err)
+	assert.False(t, errors.As(err, &werr), "a tar over a limit is the tar's fault")
 }
 
 // TestOpenRejectsNonArchive pins that a tar blob (what sites stored before
