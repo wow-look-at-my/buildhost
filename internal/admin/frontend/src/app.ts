@@ -20,6 +20,7 @@ import type {
     RegistriesData,
     ReleaseData,
     DeletedBranchesReport,
+    RetentionBranch,
     RetentionData,
     RetentionInventory,
     RunFile,
