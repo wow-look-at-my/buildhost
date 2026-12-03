@@ -71,7 +71,7 @@ func TestDeletedBranches_EvictsOnlyConfirmedGone(t *testing.T) {
 		broken:   set.Of("o/app:flaky"),
 	}
 
-	ret := New(d, store, Config{RecencyGuard: time.Hour, Enforce: true})
+	ret := New(d, store, Config{RecencyGuard: time.Hour, DeletedBranchWindow: 24 * time.Hour, Enforce: true})
 	ret.clock = futureClock()
 
 	plan, err := ret.PlanDeletedBranches(ctx, rc)
@@ -121,7 +121,7 @@ func TestDeletedBranches_RecencyGuardKeepsNewBuilds(t *testing.T) {
 	app := linkedProject(t, d, "app", "o/app", "main")
 	key := putRelease(t, d, store, app.ID, "1", 1, "feature", "new")
 
-	ret := New(d, store, Config{RecencyGuard: time.Hour, Enforce: true})
+	ret := New(d, store, Config{RecencyGuard: time.Hour, DeletedBranchWindow: 24 * time.Hour, Enforce: true})
 	rep, err := ret.RunDeletedBranches(ctx, fakeRefs{defaults: map[string]string{"o/app": "main"}})
 	require.NoError(t, err)
 	assert.Empty(t, rep.DeletedBranchReleases)

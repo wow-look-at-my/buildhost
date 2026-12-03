@@ -17,7 +17,9 @@ import (
 type Config struct {
 	KeepN        int
 	RecencyGuard time.Duration
-	Enforce      bool
+	// DeletedBranchWindow is the minimum age of a build the deleted-branch pass removes. Zero turns the pass off.
+	DeletedBranchWindow time.Duration
+	Enforce             bool
 }
 
 // Retention is the eviction engine shared by the background sweeper, the gc CLI,
@@ -44,9 +46,10 @@ func (r *Retention) WithRecordDeleter(d RecordDeleter) *Retention {
 // plus a runtime enforce decision -- the policy lives in the DB.
 func ConfigFromSettings(s db.RetentionSettings, enforce bool) Config {
 	return Config{
-		KeepN:        s.KeepN,
-		RecencyGuard: time.Duration(s.RecencyHours) * time.Hour,
-		Enforce:      enforce,
+		KeepN:               s.KeepN,
+		RecencyGuard:        time.Duration(s.RecencyHours) * time.Hour,
+		DeletedBranchWindow: time.Duration(s.DeletedBranchDays) * 24 * time.Hour,
+		Enforce:             enforce,
 	}
 }
 

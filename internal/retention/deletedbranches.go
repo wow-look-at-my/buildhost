@@ -52,15 +52,20 @@ func (r *Retention) PlanDeletedBranches(ctx context.Context, rc RefChecker) (Rep
 	return r.deletedBranches(ctx, rc, false)
 }
 
-// RunDeletedBranches deletes every release older than the recency guard on a
-// non-default branch that GitHub confirms is gone from the project's repo.
+// RunDeletedBranches deletes every release older than the deleted-branch window
+// on a non-default branch that GitHub confirms is gone from the project's repo.
 func (r *Retention) RunDeletedBranches(ctx context.Context, rc RefChecker) (Report, error) {
 	return r.deletedBranches(ctx, rc, r.cfg.Enforce)
 }
 
 func (r *Retention) deletedBranches(ctx context.Context, rc RefChecker, enforce bool) (Report, error) {
 	rep := Report{Enforced: enforce}
-	rows, err := r.db.ListNonDefaultBranchReleases(ctx, r.clock().Add(-r.cfg.RecencyGuard))
+	if r.cfg.DeletedBranchWindow <= 0 {
+		return rep, nil
+	}
+	// A build must be past the window and past the recency guard.
+	age := max(r.cfg.DeletedBranchWindow, r.cfg.RecencyGuard)
+	rows, err := r.db.ListNonDefaultBranchReleases(ctx, r.clock().Add(-age))
 	if err != nil {
 		return rep, fmt.Errorf("list non-default branch releases: %w", err)
 	}
