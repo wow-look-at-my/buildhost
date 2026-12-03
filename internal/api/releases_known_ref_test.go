@@ -37,7 +37,7 @@ func TestCreateRelease_RecordsTheRefTheTokenProves(t *testing.T) {
 
 	create := func(branch string, repo *auth.OIDCRepoIdentity) {
 		t.Helper()
-		req := httptest.NewRequest("POST", "/api/projects/knownref/releases", strings.NewReader(`{"git_branch":"`+branch+`"}`))
+		req := httptest.NewRequest("POST", "/api/projects/knownref/releases", strings.NewReader(jsonDoc(t, map[string]any{"git_branch": branch})))
 		req.SetPathValue("project", "knownref")
 		req = withProjectRoute(req, proj)
 		rctx := writeToken(req.Context(), "read,write")
