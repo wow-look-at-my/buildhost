@@ -60,6 +60,12 @@ type Stats struct {
 	Bytes int64 // total decompressed bytes
 }
 
+// WriteError is a failure to write the archive itself. The tar is not at fault: the place the archive goes is.
+type WriteError struct{ Err error }
+
+func (e *WriteError) Error() string { return e.Err.Error() }
+func (e *WriteError) Unwrap() error { return e.Err }
+
 // WriteFromTar reads a tar stream and writes a binpazer archive to w. Each
 func WriteFromTar(w io.WriteSeeker, tr *tar.Reader, lim Limits) (*Stats, error) {
 	bw, err := binpazer.NewWriter(w, writerGUID, "buildhost", []binpazer.TypeDef{
@@ -67,7 +73,7 @@ func WriteFromTar(w io.WriteSeeker, tr *tar.Reader, lim Limits) (*Stats, error) 
 		{TypeID: typeDir, GUID: dirGUID, Name: "Directory"},
 	})
 	if err != nil {
-		return nil, err
+		return nil, &WriteError{fmt.Errorf("start archive: %w", err)}
 	}
 
 	var (
@@ -104,7 +110,7 @@ func WriteFromTar(w io.WriteSeeker, tr *tar.Reader, lim Limits) (*Stats, error) 
 		}
 		offset, err := bw.PutCompressed(typeEntry, binpazer.FlagHasCRC, binpazer.CodecZstd, body)
 		if err != nil {
-			return nil, fmt.Errorf("write %s: %w", name, err)
+			return nil, &WriteError{fmt.Errorf("write %s: %w", name, err)}
 		}
 		seen.Add(name)
 		dir.Entries = append(dir.Entries, Entry{
@@ -117,10 +123,10 @@ func WriteFromTar(w io.WriteSeeker, tr *tar.Reader, lim Limits) (*Stats, error) 
 	// Sorted so a reader can binary-search it, and so the same input always
 	sort.Slice(dir.Entries, func(i, j int) bool { return dir.Entries[i].Path < dir.Entries[j].Path })
 	if _, err := bw.PutJSON(typeDir, binpazer.FlagCritical|binpazer.FlagHasCRC, binpazer.CodecZstd, dir); err != nil {
-		return nil, fmt.Errorf("write directory: %w", err)
+		return nil, &WriteError{fmt.Errorf("write directory: %w", err)}
 	}
 	if err := bw.Finish(); err != nil {
-		return nil, err
+		return nil, &WriteError{fmt.Errorf("finish archive: %w", err)}
 	}
 	return &stats, nil
 }
