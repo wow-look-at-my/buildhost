@@ -214,6 +214,17 @@ func (d *DB) RefAbsentSince(ctx context.Context, projectID int64, branch string,
 	return since, nil
 }
 
+// MarkRefKnown records proof that the ref existed in the project's repository.
+func (d *DB) MarkRefKnown(ctx context.Context, projectID int64, branch string) error {
+	return d.q.MarkRefKnown(ctx, MarkRefKnownParams{ProjectID: projectID, GitBranch: branch})
+}
+
+// IsRefKnown reports whether buildhost has proof that the ref existed.
+func (d *DB) IsRefKnown(ctx context.Context, projectID int64, branch string) (bool, error) {
+	n, err := d.q.CountKnownRef(ctx, CountKnownRefParams{ProjectID: projectID, GitBranch: branch})
+	return n != 0, err
+}
+
 // ClearRefAbsent forgets an absence, for a branch GitHub holds again.
 func (d *DB) ClearRefAbsent(ctx context.Context, projectID int64, branch string) error {
 	return d.q.ClearRefAbsent(ctx, ClearRefAbsentParams{ProjectID: projectID, GitBranch: branch})

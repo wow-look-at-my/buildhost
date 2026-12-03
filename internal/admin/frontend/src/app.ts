@@ -1334,7 +1334,7 @@ const renderRetention = function (d: RetentionData): void {
     html += "</div>";
 
     html += '<div class="card"><h2>Deleted branches</h2>';
-    html += '<p class="muted">Deletes every build on a non-default branch that stayed gone from the project&#39;s repo for the whole deleted-branch window in the policy above. The wait starts at the first check that finds the branch gone, so one check deletes nothing. A branch that comes back starts a new wait. A branch, a tag, or an open pull request with that name keeps its builds. So does any branch GitHub does not answer for, and anything inside the recency guard. The version of a deleted build is never given to another build. Site deployments are not included: a site stores a sanitized branch name, so GitHub cannot confirm it.</p>';
+    html += '<p class="muted">Deletes every build on a non-default branch that stayed gone from the project&#39;s repo for the whole deleted-branch window in the policy above. The wait starts at the first check that finds the branch gone, so one check deletes nothing. A branch that comes back starts a new wait. A branch, a tag, or an open pull request with that name keeps its builds. So does any branch GitHub does not answer for, and anything inside the recency guard. A build&#39;s branch is a free label, so a name that is gone counts only when there is proof it was a ref of this repo: a publish whose own GitHub token names that ref, or an earlier check that found it. Any other name is <em>unverified</em> and keeps its builds. The version of a deleted build is never given to another build. Site deployments are not included: a site stores a sanitized branch name, so GitHub cannot confirm it.</p>';
     html += '<div id="deleted-branches" style="margin-top:16px"></div>';
     html += '<div class="row-actions" style="margin-top:16px">';
     html += '<button class="btn" onclick="App.checkDeletedBranches(this)">Check branches on GitHub</button> ';
@@ -1442,11 +1442,12 @@ const runRetention = function (): void {
     }).catch(function (e) { alert(failText("run GC", e)); });
 };
 
-const BRANCH_STATE_BADGE: Record<string, string> = { deleted: "danger", absent: "neutral", present: "success", default: "info", unknown: "warning" };
+const BRANCH_STATE_BADGE: Record<string, string> = { deleted: "danger", absent: "neutral", unverified: "neutral", present: "success", default: "info", unknown: "warning" };
 
 // branchNote says when a gone branch was first seen gone, and when its builds can go.
 const branchNote = function (b: RetentionBranch): string {
     if (b.error) return b.error;
+    if (b.state === "unverified") return "not on GitHub, and never proven to be a ref of this repo: builds kept";
     if (!b.absent_since) return "";
     var note = "gone since " + new Date(b.absent_since).toLocaleDateString();
     if (b.state === "absent") note += ", builds kept until " + new Date(b.delete_after).toLocaleDateString();
@@ -1974,6 +1975,7 @@ const demoData: Record<string, unknown> = {
             { project_name: "myapp", github_repo: "myorg/myapp", branch: "feature-x", state: "deleted", error: "", releases: 2, absent_since: "2026-01-02T00:00:00Z", delete_after: "2026-02-01T00:00:00Z" },
             { project_name: "myapp", github_repo: "myorg/myapp", branch: "old-idea", state: "absent", error: "", releases: 1, absent_since: "2026-02-10T00:00:00Z", delete_after: "2026-03-12T00:00:00Z" },
             { project_name: "myapp", github_repo: "myorg/myapp", branch: "release", state: "present", error: "", releases: 3, absent_since: "", delete_after: "" },
+            { project_name: "myapp", github_repo: "myorg/myapp", branch: "nightly", state: "unverified", error: "", releases: 4, absent_since: "", delete_after: "" },
             { project_name: "cli-tool", github_repo: "myorg/cli-tool", branch: "fix-y", state: "unknown", error: "GitHub answered 403 for myorg/cli-tool/branches/fix-y", releases: 1, absent_since: "", delete_after: "" }
         ]
     },

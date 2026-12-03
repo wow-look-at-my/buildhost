@@ -52,12 +52,21 @@ func linkedProject(t *testing.T, d *db.DB, name, repo, defaultBranch string) *db
 	return p
 }
 
+// knownRefs records the proof a deletion needs: the ref existed in the repository.
+func knownRefs(t *testing.T, d *db.DB, projectID int64, branches ...string) {
+	t.Helper()
+	for _, b := range branches {
+		require.NoError(t, d.MarkRefKnown(context.Background(), projectID, b))
+	}
+}
+
 func TestDeletedBranches_EvictsOnlyConfirmedGone(t *testing.T) {
 	t.Serial()
 	d, store, _ := setup(t)
 	ctx := context.Background()
 	app := linkedProject(t, d, "app", "o/app", "main")
 	gone := linkedProject(t, d, "gone", "o/gone", "main")
+	knownRefs(t, d, app.ID, "feature/x", "8/merge")
 
 	keep := map[string]string{
 		"main":      putRelease(t, d, store, app.ID, "1", 1, "main", "main-1"),
@@ -66,6 +75,7 @@ func TestDeletedBranches_EvictsOnlyConfirmedGone(t *testing.T) {
 		"flaky":     putRelease(t, d, store, app.ID, "4", 4, "flaky", "flaky-4"),
 		"renamed":   putRelease(t, d, store, app.ID, "5", 5, "trunk", "trunk-5"),
 		"unchecked": putRelease(t, d, store, gone.ID, "1", 1, "feature", "gone-1"),
+		"label":     putRelease(t, d, store, app.ID, "9", 9, "nightly", "nightly-9"),
 	}
 	doomed := []string{
 		putRelease(t, d, store, app.ID, "6", 6, "feature/x", "x-6"),
@@ -121,6 +131,7 @@ func TestDeletedBranches_EvictsOnlyConfirmedGone(t *testing.T) {
 		"app@trunk":     BranchDefault,
 		"app@feature/x": BranchDeleted,
 		"app@8/merge":   BranchDeleted,
+		"app@nightly":   BranchUnverified,
 		"gone@feature":  BranchUnknown,
 	}, states, "main is the stored default, so the query never lists it")
 
@@ -165,6 +176,7 @@ func TestDeletedBranches_WindowCountsFromTheFirstAbsence(t *testing.T) {
 	ctx := context.Background()
 	app := linkedProject(t, d, "app", "o/app", "main")
 	key := putRelease(t, d, store, app.ID, "1", 1, "feature", "old")
+	knownRefs(t, d, app.ID, "feature")
 	rc := fakeRefs{defaults: map[string]string{"o/app": "main"}}
 
 	ret := New(d, store, Config{RecencyGuard: time.Hour, DeletedBranchWindow: 30 * day, Enforce: true})
@@ -195,6 +207,7 @@ func TestDeletedBranches_BranchThatComesBackKeepsItsBuilds(t *testing.T) {
 	ctx := context.Background()
 	app := linkedProject(t, d, "app", "o/app", "main")
 	key := putRelease(t, d, store, app.ID, "1", 1, "feature", "kept")
+	knownRefs(t, d, app.ID, "feature")
 	gone := fakeRefs{defaults: map[string]string{"o/app": "main"}}
 	back := fakeRefs{defaults: map[string]string{"o/app": "main"}, present: set.Of("o/app:feature")}
 
@@ -226,6 +239,68 @@ func TestDeletedBranches_BranchThatComesBackKeepsItsBuilds(t *testing.T) {
 	assert.Len(t, rep.DeletedBranchReleases, 1)
 }
 
+// A release's branch is a free label. A fork's branch, a channel name and a
+// commit all get no answer from GitHub, and none of them is a deleted branch.
+func TestDeletedBranches_LabelWithNoProofIsNeverDeleted(t *testing.T) {
+	t.Serial()
+	d, store, _ := setup(t)
+	ctx := context.Background()
+	app := linkedProject(t, d, "app", "o/app", "main")
+	keys := []string{
+		putRelease(t, d, store, app.ID, "1", 1, "nightly", "channel"),
+		putRelease(t, d, store, app.ID, "2", 2, "contributor-fix", "fork"),
+		putRelease(t, d, store, app.ID, "3", 3, "0123abc", "commit"),
+	}
+	rc := fakeRefs{defaults: map[string]string{"o/app": "main"}}
+
+	ret := New(d, store, Config{RecencyGuard: time.Hour, DeletedBranchWindow: 30 * day, Enforce: true})
+	for _, after := range []time.Duration{0, 31 * day, 400 * day} {
+		ret.clock = clockAt(after)
+		rep, err := ret.RunDeletedBranches(ctx, rc)
+		require.NoError(t, err)
+		assert.Empty(t, rep.DeletedBranchReleases, "after %s", after)
+		require.Len(t, rep.BranchChecks, 3)
+		for _, c := range rep.BranchChecks {
+			assert.Equal(t, BranchUnverified, c.State, "%s after %s", c.Branch, after)
+			assert.True(t, c.AbsentSince.IsZero(), "no wait starts for %s", c.Branch)
+		}
+	}
+	for _, key := range keys {
+		ok, _ := store.Exists(ctx, key)
+		assert.True(t, ok)
+	}
+}
+
+// A pass that finds the branch on GitHub is proof that it existed. Its builds
+// can go after it is deleted later.
+func TestDeletedBranches_BranchSeenOnGitHubIsProof(t *testing.T) {
+	t.Serial()
+	d, store, _ := setup(t)
+	ctx := context.Background()
+	app := linkedProject(t, d, "app", "o/app", "main")
+	key := putRelease(t, d, store, app.ID, "1", 1, "feature", "seen")
+	live := fakeRefs{defaults: map[string]string{"o/app": "main"}, present: set.Of("o/app:feature")}
+	gone := fakeRefs{defaults: map[string]string{"o/app": "main"}}
+
+	ret := New(d, store, Config{RecencyGuard: time.Hour, DeletedBranchWindow: 30 * day, Enforce: true})
+	ret.clock = clockAt(0)
+	_, err := ret.PlanDeletedBranches(ctx, live)
+	require.NoError(t, err)
+
+	ret.clock = clockAt(1 * day)
+	rep, err := ret.RunDeletedBranches(ctx, gone)
+	require.NoError(t, err)
+	require.Len(t, rep.BranchChecks, 1)
+	assert.Equal(t, BranchAbsent, rep.BranchChecks[0].State)
+
+	ret.clock = clockAt(32 * day)
+	rep, err = ret.RunDeletedBranches(ctx, gone)
+	require.NoError(t, err)
+	assert.Len(t, rep.DeletedBranchReleases, 1)
+	ok, _ := store.Exists(ctx, key)
+	assert.False(t, ok)
+}
+
 // A preview records the absence too, so the wait can start from a check.
 func TestDeletedBranches_PlanStartsTheWait(t *testing.T) {
 	t.Serial()
@@ -233,6 +308,7 @@ func TestDeletedBranches_PlanStartsTheWait(t *testing.T) {
 	ctx := context.Background()
 	app := linkedProject(t, d, "app", "o/app", "main")
 	putRelease(t, d, store, app.ID, "1", 1, "feature", "old")
+	knownRefs(t, d, app.ID, "feature")
 	rc := fakeRefs{defaults: map[string]string{"o/app": "main"}}
 
 	ret := New(d, store, Config{RecencyGuard: time.Hour, DeletedBranchWindow: 30 * day, Enforce: true})
@@ -256,6 +332,7 @@ func TestDeletedBranches_AnotherRepositoryUnderTheNameKeepsBuilds(t *testing.T) 
 	require.NoError(t, d.CreateProject(ctx, p))
 	require.NoError(t, d.SetProjectDefaultBranch(ctx, p.ID, "main"))
 	key := putRelease(t, d, store, p.ID, "1", 1, "feature", "mine")
+	knownRefs(t, d, p.ID, "feature")
 
 	ret := New(d, store, Config{RecencyGuard: time.Hour, DeletedBranchWindow: 24 * time.Hour, Enforce: true})
 	ret.clock = clockAt(0)

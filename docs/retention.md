@@ -26,6 +26,10 @@ One deletes nothing. The first pass that finds a branch gone records the time in
 
 A window of 0 turns the pass off.
 
+A release's `git_branch` is a free label. A publisher can record a fork's branch, a channel name or a commit there, and GitHub has none of them. The pass therefore deletes only for a name in `known_refs`, which holds each ref buildhost has proof of. A publish adds the name when its own OIDC token comes from the project's repository and names that ref (`refNamesBranch` in `internal/api/releases.go`). A pass adds the name when it finds the ref on GitHub. Any other name that is gone gets the state `unverified`, and its builds stay.
+
+A release published before this table existed has no proof until a pass finds its branch on GitHub.
+
 ## A deleted version is never used again
 
 A download URL of a published release is served as immutable. A cache can hold its bytes after retention deletes the release. `deleteReleaseRows` therefore writes the version of each published release it deletes to `retired_versions`. `NextVersionNum` counts those numbers, so an auto or next-patch version skips them. `db.CreateRelease` answers `ErrVersionRetired` for a named version that is retired, and the API reports it as a 409. An unpublished release served no download, so its version stays free.

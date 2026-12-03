@@ -66,6 +66,12 @@ SELECT project_id, version, version_num FROM releases WHERE releases.id = ? AND 
 -- name: CountRetiredVersion :one
 SELECT COUNT(*) FROM retired_versions WHERE project_id = ? AND version = ?;
 
+-- name: MarkRefKnown :exec
+INSERT OR IGNORE INTO known_refs (project_id, git_branch) VALUES (?, ?);
+
+-- name: CountKnownRef :one
+SELECT COUNT(*) FROM known_refs WHERE project_id = ? AND git_branch = ?;
+
 -- name: MarkRefAbsent :exec
 -- Keeps the first time, so a later pass does not restart the wait.
 INSERT OR IGNORE INTO absent_refs (project_id, git_branch, first_absent_at)

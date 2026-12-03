@@ -52,6 +52,9 @@ func TestAdminRetention_DeletedBranches(t *testing.T) {
 	_, err := database.DB.ExecContext(ctx, "UPDATE releases SET created_at = datetime('now', '-40 days')")
 	require.NoError(t, err)
 
+	// A deletion needs proof that the branch existed in the repository.
+	require.NoError(t, database.MarkRefKnown(ctx, p.ID, "gone"))
+
 	// The first check finds the branch gone and starts the wait. It lists nothing to delete.
 	rec := serve(srv, "GET", "/api/retention/deleted-branches", nil)
 	require.Equal(t, 200, rec.Code)

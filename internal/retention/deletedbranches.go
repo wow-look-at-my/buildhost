@@ -41,7 +41,9 @@ const (
 	BranchDeleted = "deleted"
 	// BranchAbsent is a branch GitHub does not hold, for less time than the window.
 	BranchAbsent  = "absent"
-	BranchPresent = "present"
+	// BranchUnverified is a label GitHub does not hold and buildhost never saw in the repository. Its builds stay.
+	BranchUnverified = "unverified"
+	BranchPresent    = "present"
 	BranchDefault = "default"
 	BranchUnknown = "unknown"
 )
@@ -127,7 +129,16 @@ func (r *Retention) deletedBranches(ctx context.Context, rc RefChecker, enforce 
 				case present:
 					c.State = BranchPresent
 				default:
-					// One deletes nothing. The branch must stay gone for the whole window.
+					known, err := r.db.IsRefKnown(ctx, row.ProjectID, row.GitBranch)
+					if err != nil {
+						return rep, fmt.Errorf("read known ref: %w", err)
+					}
+					if !known {
+						// The label can be a fork's branch, a channel name or a commit, and GitHub holds none of them.
+						c.State = BranchUnverified
+						break
+					}
+					// The branch must stay gone for the whole window.
 					since, err := r.db.RefAbsentSince(ctx, row.ProjectID, row.GitBranch, now)
 					if err != nil {
 						return rep, err
@@ -140,6 +151,10 @@ func (r *Retention) deletedBranches(ctx context.Context, rc RefChecker, enforce 
 				}
 			}
 			if c.State == BranchPresent || c.State == BranchDefault {
+				// GitHub holds the ref, which is the proof a later deletion needs.
+				if err := r.db.MarkRefKnown(ctx, row.ProjectID, row.GitBranch); err != nil {
+					return rep, fmt.Errorf("record known ref: %w", err)
+				}
 				// A branch that exists again starts a new wait if it goes away later.
 				if err := r.db.ClearRefAbsent(ctx, row.ProjectID, row.GitBranch); err != nil {
 					return rep, fmt.Errorf("clear ref absence: %w", err)

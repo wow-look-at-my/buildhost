@@ -316,7 +316,7 @@ export interface RetentionBranch {
     project_name: string;
     github_repo: string;
     branch: string;
-    state: "deleted" | "absent" | "present" | "default" | "unknown";
+    state: "deleted" | "absent" | "unverified" | "present" | "default" | "unknown";
     error: string;
     releases: number;
     // RFC 3339 times, empty for a branch that is not gone.
