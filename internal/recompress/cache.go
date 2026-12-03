@@ -7,10 +7,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/wow-look-at-my/buildhost/internal/diskusage"
 )
 
 // Key derives a cache entry name from every input that changes the stored
@@ -30,33 +33,64 @@ type cacheEntry struct {
 
 // Cache is a size and count bounded LRU of recompressed downloads.
 type Cache struct {
-	dir     string
+	dir string
+	// limit is the size bound in force: the configured bound, or the cache's share of its filesystem.
 	limit   int64
 	entries int
 	ttl     time.Duration
 	now     func() time.Time
+	usage   func(string) (diskusage.Usage, error)
 
 	mu    sync.Mutex
 	index map[string]*cacheEntry
 	bytes int64
 }
 
+// filesystemShare is the part of its filesystem the cache may fill.
+const filesystemShare = 2
+
 // NewCache opens the cache in dir, creating it when missing. Entries already
 // past their TTL are removed.
 func NewCache(dir string, limit int64, maxEntries int, ttl time.Duration) (*Cache, error) {
+	return newCache(dir, limit, maxEntries, ttl, diskusage.Get)
+}
+
+func newCache(dir string, limit int64, maxEntries int, ttl time.Duration, usage func(string) (diskusage.Usage, error)) (*Cache, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("create recompress cache: %w", err)
 	}
 	c := &Cache{
 		dir:     dir,
-		limit:   limit,
 		entries: maxEntries,
 		ttl:     ttl,
 		now:     time.Now,
+		usage:   usage,
 		index:   map[string]*cacheEntry{},
 	}
+	c.setLimit(limit)
 	c.load()
 	return c, nil
+}
+
+// setLimit puts the configured bound in force, or the cache's share of its filesystem when that is smaller.
+func (c *Cache) setLimit(configured int64) {
+	c.limit = configured
+	if configured <= 0 {
+		return
+	}
+	du, err := c.usage(c.dir)
+	if err != nil {
+		slog.Warn("recompress: the filesystem of the cache was not measured, so the configured bound stands",
+			"dir", c.dir, "configured_bytes", configured, "error", err)
+		return
+	}
+	share := int64(du.Total / filesystemShare)
+	if share <= 0 || configured <= share {
+		return
+	}
+	c.limit = share
+	slog.Warn("recompress: the configured cache bound does not fit the filesystem, so the cache is held to its share",
+		"dir", c.dir, "configured_bytes", configured, "filesystem_bytes", du.Total, "bound_bytes", share)
 }
 
 // Dir is where entries live.
@@ -116,7 +150,7 @@ func (c *Cache) Create() (*os.File, error) {
 // ErrTooLarge reports a variant that is larger than the whole cache.
 var ErrTooLarge = errors.New("recompress: the variant is larger than the cache")
 
-// Limit is the size bound of the cache. Zero means no bound.
+// Limit is the size bound in force. Zero means no bound.
 func (c *Cache) Limit() int64 {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -128,7 +162,8 @@ func (c *Cache) Limit() int64 {
 func (c *Cache) SetBounds(limit int64, maxEntries int, ttl time.Duration) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.limit, c.entries, c.ttl = limit, maxEntries, ttl
+	c.entries, c.ttl = maxEntries, ttl
+	c.setLimit(limit)
 	c.evictLocked(c.now(), "")
 }
 
