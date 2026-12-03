@@ -8,6 +8,12 @@ import (
 	"time"
 )
 
+type AbsentRef struct {
+	ProjectID     int64     `json:"project_id"`
+	GitBranch     string    `json:"git_branch"`
+	FirstAbsentAt time.Time `json:"first_absent_at"`
+}
+
 type ApiToken struct {
 	ID          int64      `json:"id"`
 	Name        string     `json:"name"`
@@ -227,6 +233,13 @@ type RetentionSetting struct {
 	RecencyHours      int64     `json:"recency_hours"`
 	DeletedBranchDays int64     `json:"deleted_branch_days"`
 	UpdatedAt         time.Time `json:"updated_at"`
+}
+
+type RetiredVersion struct {
+	ProjectID  int64     `json:"project_id"`
+	Version    string    `json:"version"`
+	VersionNum int64     `json:"version_num"`
+	RetiredAt  time.Time `json:"retired_at"`
 }
 
 type RunFile struct {

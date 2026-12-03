@@ -10,6 +10,36 @@ import (
 	"time"
 )
 
+const clearRefAbsent = `-- name: ClearRefAbsent :exec
+DELETE FROM absent_refs WHERE project_id = ? AND git_branch = ?
+`
+
+type ClearRefAbsentParams struct {
+	ProjectID int64  `json:"project_id"`
+	GitBranch string `json:"git_branch"`
+}
+
+func (q *Queries) ClearRefAbsent(ctx context.Context, arg ClearRefAbsentParams) error {
+	_, err := q.db.ExecContext(ctx, clearRefAbsent, arg.ProjectID, arg.GitBranch)
+	return err
+}
+
+const countRetiredVersion = `-- name: CountRetiredVersion :one
+SELECT COUNT(*) FROM retired_versions WHERE project_id = ? AND version = ?
+`
+
+type CountRetiredVersionParams struct {
+	ProjectID int64  `json:"project_id"`
+	Version   string `json:"version"`
+}
+
+func (q *Queries) CountRetiredVersion(ctx context.Context, arg CountRetiredVersionParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countRetiredVersion, arg.ProjectID, arg.Version)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const deleteReleaseArtifacts = `-- name: DeleteReleaseArtifacts :exec
 DELETE FROM artifacts WHERE release_id = ?
 `
@@ -62,6 +92,22 @@ DELETE FROM releases WHERE id = ?
 func (q *Queries) DeleteReleaseRow(ctx context.Context, id int64) error {
 	_, err := q.db.ExecContext(ctx, deleteReleaseRow, id)
 	return err
+}
+
+const getRefAbsentSince = `-- name: GetRefAbsentSince :one
+SELECT first_absent_at FROM absent_refs WHERE project_id = ? AND git_branch = ?
+`
+
+type GetRefAbsentSinceParams struct {
+	ProjectID int64  `json:"project_id"`
+	GitBranch string `json:"git_branch"`
+}
+
+func (q *Queries) GetRefAbsentSince(ctx context.Context, arg GetRefAbsentSinceParams) (time.Time, error) {
+	row := q.db.QueryRowContext(ctx, getRefAbsentSince, arg.ProjectID, arg.GitBranch)
+	var first_absent_at time.Time
+	err := row.Scan(&first_absent_at)
+	return first_absent_at, err
 }
 
 const getRetentionSettings = `-- name: GetRetentionSettings :one
@@ -783,6 +829,35 @@ func (q *Queries) ListReleaseRetentionFacts(ctx context.Context) ([]ListReleaseR
 		return nil, err
 	}
 	return items, nil
+}
+
+const markRefAbsent = `-- name: MarkRefAbsent :exec
+INSERT OR IGNORE INTO absent_refs (project_id, git_branch, first_absent_at)
+VALUES (?1, ?2, datetime(?3))
+`
+
+type MarkRefAbsentParams struct {
+	ProjectID     int64       `json:"project_id"`
+	GitBranch     string      `json:"git_branch"`
+	FirstAbsentAt interface{} `json:"first_absent_at"`
+}
+
+// Keeps the first time, so a later pass does not restart the wait.
+func (q *Queries) MarkRefAbsent(ctx context.Context, arg MarkRefAbsentParams) error {
+	_, err := q.db.ExecContext(ctx, markRefAbsent, arg.ProjectID, arg.GitBranch, arg.FirstAbsentAt)
+	return err
+}
+
+const retireReleaseVersion = `-- name: RetireReleaseVersion :exec
+INSERT OR IGNORE INTO retired_versions (project_id, version, version_num)
+SELECT project_id, version, version_num FROM releases WHERE releases.id = ? AND published = 1
+`
+
+// Runs before the release row goes. Only a published release has served a
+// download, so only its version is retired.
+func (q *Queries) RetireReleaseVersion(ctx context.Context, id int64) error {
+	_, err := q.db.ExecContext(ctx, retireReleaseVersion, id)
+	return err
 }
 
 const seedRetentionSettings = `-- name: SeedRetentionSettings :exec
