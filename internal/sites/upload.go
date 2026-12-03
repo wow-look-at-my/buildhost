@@ -234,7 +234,7 @@ func (h *Handler) storeTar(ctx context.Context, writeTar func(io.Writer) (int, e
 		os.Remove(tmp.Name())
 	}()
 
-	sha, fileCount, validErr, storeErr := archiveTar(tmp, writeTar)
+	sha, fileCount, validErr, storeErr = archiveTar(tmp, writeTar)
 	if validErr != nil || storeErr != nil {
 		return "", 0, "", 0, validErr, storeErr
 	}
