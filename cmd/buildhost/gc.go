@@ -48,46 +48,16 @@ var gcCmd = &cobra.Command{
 		ret := retention.New(database, store, retention.ConfigFromSettings(settings, enforce || cfg.RetentionEnforce)).
 			WithRecordDeleter(recordDeleterFor(cfg))
 
-		// A bad credential must stop the command before a pass deletes anything.
-		auth.SetGitHubToken(cfg.GitHubToken)
-		if err := auth.SetGitHubApp(cfg.GitHubAppID, cfg.GitHubAppPrivateKey); err != nil {
-			return fmt.Errorf("gc: GitHub App credentials: %w", err)
-		}
-
 		rep, err := ret.Run(cmd.Context())
 		if err != nil {
 			return fmt.Errorf("gc: %w", err)
 		}
-		// The deleted-branch rule is its own pass: it asks GitHub which branches are gone.
-		dead, err := ret.RunDeletedBranches(cmd.Context(), retention.GitHubRefChecker{})
-		if err != nil {
-			// The sweep above is already applied, so its report still prints.
-			printGCReport(rep, settings)
-			return fmt.Errorf("gc deleted branches: %w", err)
-		}
-		rep = mergeReports(rep, dead)
 		printGCReport(rep, settings)
 		if rep.RecordsUnmarked > 0 && rep.Enforced {
 			return fmt.Errorf("%d artifact storage record(s) could not be marked deleted; the org's linked artifacts page still lists evicted artifacts as stored", rep.RecordsUnmarked)
 		}
 		return nil
 	},
-}
-
-// mergeReports folds the deleted-branch pass into the sweep's report, so the CLI
-// prints one set of numbers for everything it reclaimed. Each pass refcounts its
-// own batch, so the blob and byte totals are sums of freed blobs, never of
-// shared ones.
-func mergeReports(rep, dead retention.Report) retention.Report {
-	rep.DeletedBranchReleases = dead.DeletedBranchReleases
-	rep.BlobsDeleted += dead.BlobsDeleted
-	rep.BlobsRetained += dead.BlobsRetained
-	rep.ReclaimableBytes += dead.ReclaimableBytes
-	rep.FreedBlobs = append(rep.FreedBlobs, dead.FreedBlobs...)
-	rep.RecordsMarkedDeleted += dead.RecordsMarkedDeleted
-	rep.RecordsUnmarked += dead.RecordsUnmarked
-	rep.RecordErrors = append(rep.RecordErrors, dead.RecordErrors...)
-	return rep
 }
 
 // recordDeleterFor builds the sink that retracts an evicted release's
@@ -108,14 +78,8 @@ func printGCReport(rep retention.Report, settings db.RetentionSettings) {
 	} else {
 		fmt.Println("buildhost gc -- DRY RUN (nothing deleted; pass --enforce to apply)")
 	}
-	window := fmt.Sprintf("%dd", settings.DeletedBranchDays)
-	if settings.DeletedBranchDays == 0 {
-		window = "off"
-	}
-	fmt.Printf("  keep-N per (project, branch): %d   recency guard: %dh   deleted-branch window: %s\n",
-		settings.KeepN, settings.RecencyHours, window)
-	fmt.Printf("  releases: %d (%d past keep-N, %d abandoned, %d on deleted branches)\n",
-		rep.Releases(), len(rep.EvictedReleases), len(rep.AbandonedReleases), len(rep.DeletedBranchReleases))
+	fmt.Printf("  keep-N per (project, branch): %d   recency guard: %dh\n", settings.KeepN, settings.RecencyHours)
+	fmt.Printf("  releases: %d (%d past keep-N, %d abandoned)\n", rep.Releases(), len(rep.EvictedReleases), len(rep.AbandonedReleases))
 
 	for _, r := range rep.EvictedReleases {
 		fmt.Printf("    keep-N   project=%d branch=%s %s (release %d)\n", r.ProjectID, branchLabel(r.Branch), r.Version, r.ID)
@@ -123,17 +87,12 @@ func printGCReport(rep retention.Report, settings db.RetentionSettings) {
 	for _, r := range rep.AbandonedReleases {
 		fmt.Printf("    abandon  project=%d branch=%s %s (release %d)\n", r.ProjectID, branchLabel(r.Branch), r.Version, r.ID)
 	}
-	for _, r := range rep.DeletedBranchReleases {
-		fmt.Printf("    branch   project=%d branch=%s %s (release %d)\n", r.ProjectID, branchLabel(r.Branch), r.Version, r.ID)
-	}
 
 	verb := "would free"
 	if rep.Enforced {
 		verb = "freed"
 	}
 	fmt.Printf("  blobs %s: %d (%s); %d shared blobs kept\n", verb, rep.BlobsDeleted, humanBytes(rep.ReclaimableBytes), rep.BlobsRetained)
-	// The deleted-branch reason's own line.
-	fmt.Printf("  deleted-branch builds: %d\n", len(rep.DeletedBranchReleases))
 
 	// An evicted artifact whose storage record still says "stored" is a lie on
 	// the org's linked artifacts page, so the numbers are always printed --
