@@ -48,17 +48,21 @@ var gcCmd = &cobra.Command{
 		ret := retention.New(database, store, retention.ConfigFromSettings(settings, enforce || cfg.RetentionEnforce)).
 			WithRecordDeleter(recordDeleterFor(cfg))
 
+		// A bad credential must stop the command before a pass deletes anything.
+		auth.SetGitHubToken(cfg.GitHubToken)
+		if err := auth.SetGitHubApp(cfg.GitHubAppID, cfg.GitHubAppPrivateKey); err != nil {
+			return fmt.Errorf("gc: GitHub App credentials: %w", err)
+		}
+
 		rep, err := ret.Run(cmd.Context())
 		if err != nil {
 			return fmt.Errorf("gc: %w", err)
 		}
 		// The deleted-branch rule is its own pass: it asks GitHub which branches are gone.
-		auth.SetGitHubToken(cfg.GitHubToken)
-		if err := auth.SetGitHubApp(cfg.GitHubAppID, cfg.GitHubAppPrivateKey); err != nil {
-			return fmt.Errorf("gc: GitHub App credentials: %w", err)
-		}
 		dead, err := ret.RunDeletedBranches(cmd.Context(), retention.GitHubRefChecker{})
 		if err != nil {
+			// The sweep above is already applied, so its report still prints.
+			printGCReport(rep, settings)
 			return fmt.Errorf("gc deleted branches: %w", err)
 		}
 		rep = mergeReports(rep, dead)

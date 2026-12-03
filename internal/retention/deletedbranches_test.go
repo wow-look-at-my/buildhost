@@ -16,22 +16,31 @@ import (
 // fakeRefs is a RefChecker over a fixed set of refs per repo.
 type fakeRefs struct {
 	defaults map[string]string
-	present  set.Set[string] // repo + ":" + name
+	ids      map[string]string // repo -> the repository id GitHub reports
+	present  set.Set[string]   // repo + ":" + name
 	broken   set.Set[string] // repo + ":" + name answers an error
 }
 
-func (f fakeRefs) DefaultBranch(_ context.Context, repo string) (string, error) {
-	if b, ok := f.defaults[repo]; ok {
-		return b, nil
+func (f fakeRefs) Open(_ context.Context, repo string) (RepoRefs, error) {
+	if _, ok := f.defaults[repo]; !ok {
+		return nil, errors.New("GitHub answered 404 for repository " + repo)
 	}
-	return "", errors.New("GitHub answered 404 for repository " + repo)
+	return fakeRepo{f: f, repo: repo}, nil
 }
 
-func (f fakeRefs) RefPresent(_ context.Context, repo, name string) (bool, error) {
-	if f.broken.Contains(repo + ":" + name) {
+type fakeRepo struct {
+	f    fakeRefs
+	repo string
+}
+
+func (r fakeRepo) RepoID() string        { return r.f.ids[r.repo] }
+func (r fakeRepo) DefaultBranch() string { return r.f.defaults[r.repo] }
+
+func (r fakeRepo) RefPresent(_ context.Context, name string) (bool, error) {
+	if r.f.broken.Contains(r.repo + ":" + name) {
 		return false, errors.New("GitHub answered 403")
 	}
-	return f.present.Contains(repo + ":" + name), nil
+	return r.f.present.Contains(r.repo + ":" + name), nil
 }
 
 func linkedProject(t *testing.T, d *db.DB, name, repo, defaultBranch string) *db.Project {
@@ -153,6 +162,36 @@ func TestDeletedBranches_WindowKeepsBuildsYoungerThanIt(t *testing.T) {
 	assert.Len(t, rep.DeletedBranchReleases, 1)
 	ok, _ = store.Exists(ctx, key)
 	assert.False(t, ok, "a build past the window goes")
+}
+
+// A repository name can pass to another repository. That one has none of the
+// project's branches, so its 404s say nothing about them.
+func TestDeletedBranches_AnotherRepositoryUnderTheNameKeepsBuilds(t *testing.T) {
+	t.Serial()
+	d, store, _ := setup(t)
+	ctx := context.Background()
+	p := &db.Project{Name: "app", Versioning: db.VersioningAuto, GithubRepo: "o/app", GithubRepoID: "111"}
+	require.NoError(t, d.CreateProject(ctx, p))
+	require.NoError(t, d.SetProjectDefaultBranch(ctx, p.ID, "main"))
+	key := putRelease(t, d, store, p.ID, "1", 1, "feature", "mine")
+
+	ret := New(d, store, Config{RecencyGuard: time.Hour, DeletedBranchWindow: 24 * time.Hour, Enforce: true})
+	ret.clock = futureClock()
+
+	other := fakeRefs{defaults: map[string]string{"o/app": "main"}, ids: map[string]string{"o/app": "999"}}
+	rep, err := ret.RunDeletedBranches(ctx, other)
+	require.NoError(t, err)
+	assert.Empty(t, rep.DeletedBranchReleases)
+	require.Len(t, rep.BranchChecks, 1)
+	assert.Equal(t, BranchUnknown, rep.BranchChecks[0].State)
+	assert.Contains(t, rep.BranchChecks[0].Error, "999")
+	ok, _ := store.Exists(ctx, key)
+	assert.True(t, ok, "a build stays when the repository id differs")
+
+	same := fakeRefs{defaults: map[string]string{"o/app": "main"}, ids: map[string]string{"o/app": "111"}}
+	rep, err = ret.RunDeletedBranches(ctx, same)
+	require.NoError(t, err)
+	assert.Len(t, rep.DeletedBranchReleases, 1, "the recorded repository confirms the branch is gone")
 }
 
 // A zero window turns the pass off. It asks GitHub nothing and deletes nothing.

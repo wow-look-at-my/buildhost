@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/wow-look-at-my/buildhost/internal/config"
 	"github.com/wow-look-at-my/buildhost/internal/db"
 	"github.com/wow-look-at-my/buildhost/internal/retention"
 )
@@ -62,7 +63,7 @@ func (s *Server) apiUpdateRetention(w http.ResponseWriter, r *http.Request) {
 	if body.DeletedBranchDays != nil {
 		deletedBranchDays = *body.DeletedBranchDays
 	}
-	if deletedBranchDays < 0 || deletedBranchDays > 36500 {
+	if deletedBranchDays < 0 || deletedBranchDays > config.MaxRetentionDeletedBranchDays {
 		http.Error(w, "deleted_branch_days must be 0..36500", http.StatusBadRequest)
 		return
 	}

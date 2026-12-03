@@ -12,19 +12,23 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/wow-look-at-my/buildhost/internal/db"
+	"github.com/wow-look-at-my/buildhost/internal/retention"
 	"github.com/wow-look-at-my/go-containers/set"
 )
 
 type stubRefs struct{ present set.Set[string] }
 
-func (stubRefs) DefaultBranch(_ context.Context, repo string) (string, error) {
+func (s stubRefs) Open(_ context.Context, repo string) (retention.RepoRefs, error) {
 	if repo != "o/app" {
-		return "", errors.New("GitHub answered 404 for repository " + repo)
+		return nil, errors.New("GitHub answered 404 for repository " + repo)
 	}
-	return "main", nil
+	return s, nil
 }
 
-func (s stubRefs) RefPresent(_ context.Context, _, name string) (bool, error) {
+func (stubRefs) RepoID() string        { return "" }
+func (stubRefs) DefaultBranch() string { return "main" }
+
+func (s stubRefs) RefPresent(_ context.Context, name string) (bool, error) {
 	return s.present.Contains(name), nil
 }
 

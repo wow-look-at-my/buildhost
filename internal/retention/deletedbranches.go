@@ -10,22 +10,29 @@ import (
 	"github.com/wow-look-at-my/buildhost/internal/auth"
 )
 
-// RefChecker answers what a GitHub repository holds. An error means the
-// answer is unknown, and the pass keeps that branch.
+// RefChecker opens a GitHub repository. An error means GitHub did not answer
+// for it, and the pass keeps every branch of that repository.
 type RefChecker interface {
-	DefaultBranch(ctx context.Context, repo string) (string, error)
-	RefPresent(ctx context.Context, repo, name string) (bool, error)
+	Open(ctx context.Context, repo string) (RepoRefs, error)
+}
+
+// RepoRefs answers what one repository holds. Every answer must come from the
+// credential that opened the repository.
+type RepoRefs interface {
+	RepoID() string
+	DefaultBranch() string
+	RefPresent(ctx context.Context, name string) (bool, error)
 }
 
 // GitHubRefChecker asks GitHub through the mirror.
 type GitHubRefChecker struct{}
 
-func (GitHubRefChecker) DefaultBranch(ctx context.Context, repo string) (string, error) {
-	return auth.GitHubRepoDefaultBranch(ctx, repo)
-}
-
-func (GitHubRefChecker) RefPresent(ctx context.Context, repo, name string) (bool, error) {
-	return auth.GitHubRefPresent(ctx, repo, name)
+func (GitHubRefChecker) Open(ctx context.Context, repo string) (RepoRefs, error) {
+	v, err := auth.OpenRepoView(ctx, repo)
+	if err != nil {
+		return nil, err
+	}
+	return v, nil
 }
 
 // The states of a BranchCheck. Only BranchDeleted releases are evicted.
@@ -71,11 +78,12 @@ func (r *Retention) deletedBranches(ctx context.Context, rc RefChecker, enforce 
 	}
 
 	type repoAnswer struct {
-		defaultBranch string
-		err           error
+		refs RepoRefs
+		err  error
 	}
 	repos := map[string]repoAnswer{}
-	checks := map[string]int{} // project + branch -> index in rep.BranchChecks
+	pinned := map[int64]string{} // project id -> the GitHub repository id the project records
+	checks := map[string]int{}   // project + branch -> index in rep.BranchChecks
 	var ids []int64
 
 	for _, row := range rows {
@@ -84,18 +92,31 @@ func (r *Retention) deletedBranches(ctx context.Context, rc RefChecker, enforce 
 		if !seen {
 			ans, ok := repos[row.GithubRepo]
 			if !ok {
-				def, err := rc.DefaultBranch(ctx, row.GithubRepo)
-				ans = repoAnswer{defaultBranch: def, err: err}
+				refs, err := rc.Open(ctx, row.GithubRepo)
+				ans = repoAnswer{refs: refs, err: err}
 				repos[row.GithubRepo] = ans
+			}
+			pin, ok := pinned[row.ProjectID]
+			if !ok {
+				p, err := r.db.GetProject(ctx, row.ProjectName)
+				if err != nil {
+					return rep, fmt.Errorf("read project %s: %w", row.ProjectName, err)
+				}
+				pin = p.GithubRepoID
+				pinned[row.ProjectID] = pin
 			}
 			c := BranchCheck{ProjectName: row.ProjectName, GithubRepo: row.GithubRepo, Branch: row.GitBranch}
 			switch {
 			case ans.err != nil:
 				c.State, c.Error = BranchUnknown, ans.err.Error()
-			case row.GitBranch == ans.defaultBranch:
+			case pin != "" && ans.refs.RepoID() != pin:
+				// Another repository holds the name now, and it has none of this project's branches.
+				c.State = BranchUnknown
+				c.Error = fmt.Sprintf("GitHub's %s has repository id %q, and the project records %q", row.GithubRepo, ans.refs.RepoID(), pin)
+			case row.GitBranch == ans.refs.DefaultBranch():
 				c.State = BranchDefault
 			default:
-				present, err := rc.RefPresent(ctx, row.GithubRepo, row.GitBranch)
+				present, err := ans.refs.RefPresent(ctx, row.GitBranch)
 				switch {
 				case err != nil:
 					c.State, c.Error = BranchUnknown, err.Error()

@@ -1346,9 +1346,13 @@ const renderRetention = function (d: RetentionData): void {
     if (form) {
         form.addEventListener("submit", function (e) {
             e.preventDefault();
-            var keepN = parseInt((document.getElementById("ret-keepn") as HTMLInputElement | HTMLSelectElement).value, 10);
-            var recency = parseInt((document.getElementById("ret-recency") as HTMLInputElement | HTMLSelectElement).value, 10);
-            var deletedDays = parseInt((document.getElementById("ret-deleted-days") as HTMLInputElement).value, 10);
+            var keepN = wholeNumberInput("ret-keepn");
+            var recency = wholeNumberInput("ret-recency");
+            var deletedDays = wholeNumberInput("ret-deleted-days");
+            if (keepN === null || recency === null || deletedDays === null) {
+                alert("Each policy value must be a whole number. Nothing was saved.");
+                return;
+            }
             fetch("/api/retention", {
                 method: "PUT",
                 headers: { "Content-Type": "application/json" },
@@ -1361,7 +1365,14 @@ const renderRetention = function (d: RetentionData): void {
     }
 };
 
-const INVENTORY_HINT = "Every stored file with its size, timestamp, project, version, sha256, reference count, and the reason retention keeps it — plus totals grouped by that reason.";
+// wholeNumberInput reads a number field.
+const wholeNumberInput = function (id: string): number | null {
+    var raw = (document.getElementById(id) as HTMLInputElement).value.trim();
+    if (!/^[0-9]+$/.test(raw)) return null;
+    return parseInt(raw, 10);
+};
+
+const INVENTORY_HINT ="Every stored file with its size, timestamp, project, version, sha256, reference count, and the reason retention keeps it — plus totals grouped by that reason.";
 
 // The inventory is a debug dump of the server's own state. This never falls
 // back to the demo fixture on a failed request: a copied fixture would read as

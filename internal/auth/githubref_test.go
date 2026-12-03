@@ -84,3 +84,52 @@ func TestGitHubRepoDefaultBranch(t *testing.T) {
 	_, err = GitHubRepoDefaultBranch(context.Background(), "o/missing")
 	assert.Error(t, err, "a repository GitHub does not answer for confirms nothing")
 }
+
+// A live branch can be named like a pull request ref.
+func TestGitHubRefPresent_BranchNamedLikeAPullRequest(t *testing.T) {
+	t.Serial()
+	refStub(t, map[string]string{
+		"/repos/o/r/pulls/7":          `{"state":"closed"}`,
+		"/repos/o/r/branches/7/merge": `{}`,
+		"/repos/o/r/branches/9/head":  `{}`,
+	})
+	closed, err := GitHubRefPresent(context.Background(), "o/r", "7/merge")
+	require.NoError(t, err)
+	assert.True(t, closed, "the branch exists although pull request 7 is closed")
+
+	missing, err := GitHubRefPresent(context.Background(), "o/r", "9/head")
+	require.NoError(t, err)
+	assert.True(t, missing, "the branch exists although there is no pull request 9")
+}
+
+func TestOpenRepoView_ReportsTheRepositoryID(t *testing.T) {
+	t.Serial()
+	refStub(t, map[string]string{"/repos/o/r": `{"id":4242,"default_branch":"trunk"}`})
+	v, err := OpenRepoView(context.Background(), "o/r")
+	require.NoError(t, err)
+	assert.Equal(t, "4242", v.RepoID())
+	assert.Equal(t, "trunk", v.DefaultBranch())
+}
+
+// The credential that read the repository reads its refs too.
+func TestRepoView_KeepsTheCredentialThatOpenedIt(t *testing.T) {
+	t.Serial()
+	seen := map[string]string{}
+	withStubGitHub(t, "first", func(w http.ResponseWriter, r *http.Request) {
+		seen[r.URL.Path] = r.Header.Get("Authorization")
+		if r.URL.Path == "/repos/o/r" {
+			fmt.Fprint(w, `{"id":1,"default_branch":"main"}`)
+			return
+		}
+		http.NotFound(w, r)
+	})
+	v, err := OpenRepoView(context.Background(), "o/r")
+	require.NoError(t, err)
+
+	SetGitHubToken("second")
+	_, err = v.RefPresent(context.Background(), "feature")
+	require.NoError(t, err)
+	assert.Equal(t, "Bearer first", seen["/repos/o/r"])
+	assert.Equal(t, "Bearer first", seen["/repos/o/r/branches/feature"])
+	assert.Equal(t, "Bearer first", seen["/repos/o/r/git/ref/tags/feature"])
+}

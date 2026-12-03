@@ -24,7 +24,9 @@ The Retention page has a **Deleted branches** card. It runs a separate pass, `Ru
 
 `buildhost gc` runs the same pass after its sweep. It then asks GitHub about each branch through the mirror (`auth.GitHubRefPresent`).
 
-A build records `GITHUB_REF_NAME`. A branch name can also be a tag or `<pr>/merge`. A release goes only when GitHub answered for the repository, the name is not its live default branch. GitHub answered 404 for a branch and a tag of that name. A `<pr>/merge` name goes when its pull request is closed or missing. Any other answer marks the branch `unknown` and keeps it.
+A build records `GITHUB_REF_NAME`. A branch name can also be a tag or `<pr>/merge`. A release goes only when GitHub answered for the repository, the name is not its live default branch. GitHub answered 404 for a branch and a tag of that name. A `<pr>/merge` name goes when its pull request is closed or missing, and no branch or tag carries that name. Any other answer marks the branch `unknown` and keeps it.
+
+One credential reads a repository and all of its refs (`auth.OpenRepoView`). GitHub answers 404 for a private repository that a credential cannot read, so a second credential turns that 404 into a deleted branch. The pass also compares GitHub's repository id with the `github_repo_id` the project records. A different id means another repository holds the name now, and every branch of that project stays `unknown`.
 
 Inside a deleted branch nothing is pinned: the tip, drafts, OCI tags and docker releases all go. Site deployments are out of scope, because a site stores a sanitized branch name that GitHub cannot confirm.
 

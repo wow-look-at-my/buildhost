@@ -102,6 +102,9 @@ func ParseByteSize(s string) (int64, error) {
 	return n * mult, nil
 }
 
+// MaxRetentionDeletedBranchDays is the largest deleted-branch window, in days.
+const MaxRetentionDeletedBranchDays = 36500
+
 type Config struct {
 	ListenAddr          string
 	AdminListenAddr     string
@@ -475,7 +478,8 @@ func loadWith(lk func(name string) (string, bool)) Config {
 		}
 	}
 	if v := get("BUILDHOST_RETENTION_DELETED_BRANCH_DAYS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+		// The Retention page has the same bound. A larger value overflows the window to a short one.
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 && n <= MaxRetentionDeletedBranchDays {
 			c.RetentionDeletedBranchDays = n
 		}
 	}
