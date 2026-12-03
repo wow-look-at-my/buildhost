@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
 	"github.com/wow-look-at-my/buildhost/internal/config"
 	"github.com/wow-look-at-my/buildhost/internal/db"
@@ -149,8 +150,8 @@ func (s *Server) apiDeletedBranches(w http.ResponseWriter, r *http.Request) {
 }
 
 // apiRunDeletedBranches (POST /api/retention/deleted-branches) deletes every
-// build older than the deleted-branch window on a non-default branch that
-// GitHub confirms is gone.
+// build on a non-default branch that stayed gone from GitHub for the whole
+// deleted-branch window.
 func (s *Server) apiRunDeletedBranches(w http.ResponseWriter, r *http.Request) {
 	if n := InflightWrites(); n > 0 {
 		http.Error(w, fmt.Sprintf("%d write(s) in flight; retry when idle", n), http.StatusConflict)
@@ -198,6 +199,13 @@ func (s *Server) retentionResponse(settings db.RetentionSettings, preview retent
 	}
 }
 
+func rfc3339OrEmpty(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
+}
+
 func reportJSON(rep retention.Report) map[string]any {
 	releases := make([]map[string]any, 0, rep.Releases())
 	add := func(refs []retention.ReleaseRef, reason string) {
@@ -223,6 +231,8 @@ func reportJSON(rep retention.Report) map[string]any {
 			"state":        c.State,
 			"error":        c.Error,
 			"releases":     c.Releases,
+			"absent_since": rfc3339OrEmpty(c.AbsentSince),
+			"delete_after": rfc3339OrEmpty(c.DeleteAfter),
 		})
 	}
 	return map[string]any{

@@ -17,7 +17,7 @@ import (
 type RetentionSettings struct {
 	KeepN        int
 	RecencyHours int
-	// DeletedBranchDays is the age past which a published release whose branch no longer exists on the origin repository becomes eligible.
+	// DeletedBranchDays is how long a branch must stay gone from GitHub before the deleted-branch pass removes its builds.
 	DeletedBranchDays int
 }
 
@@ -176,6 +176,9 @@ func deleteReleaseRows(ctx context.Context, q *Queries, releaseID int64) error {
 	if err := q.DeleteReleaseArtifacts(ctx, releaseID); err != nil {
 		return fmt.Errorf("delete artifacts: %w", err)
 	}
+	if err := q.RetireReleaseVersion(ctx, releaseID); err != nil {
+		return fmt.Errorf("retire version: %w", err)
+	}
 	if err := q.DeleteReleaseRow(ctx, releaseID); err != nil {
 		return fmt.Errorf("delete release: %w", err)
 	}
@@ -195,6 +198,25 @@ func (d *DB) ListEvictableReleases(ctx context.Context, keepN int64, recencyCuto
 		RecencyCutoff: sqliteDatetime(recencyCutoff),
 		KeepN:         keepN,
 	})
+}
+
+// A later call keeps the first time.
+func (d *DB) RefAbsentSince(ctx context.Context, projectID int64, branch string, seenAt time.Time) (time.Time, error) {
+	if err := d.q.MarkRefAbsent(ctx, MarkRefAbsentParams{
+		ProjectID: projectID, GitBranch: branch, FirstAbsentAt: sqliteDatetime(seenAt),
+	}); err != nil {
+		return time.Time{}, fmt.Errorf("mark ref absent: %w", err)
+	}
+	since, err := d.q.GetRefAbsentSince(ctx, GetRefAbsentSinceParams{ProjectID: projectID, GitBranch: branch})
+	if err != nil {
+		return time.Time{}, fmt.Errorf("read ref absence: %w", err)
+	}
+	return since, nil
+}
+
+// ClearRefAbsent forgets an absence, for a branch GitHub holds again.
+func (d *DB) ClearRefAbsent(ctx context.Context, projectID int64, branch string) error {
+	return d.q.ClearRefAbsent(ctx, ClearRefAbsentParams{ProjectID: projectID, GitBranch: branch})
 }
 
 // ListDeletedBranchCandidates returns published releases older than ageCutoff

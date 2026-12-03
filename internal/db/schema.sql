@@ -173,6 +173,21 @@ CREATE TABLE retention_settings (
     updated_at    DATETIME NOT NULL DEFAULT (datetime('now'))
 );
 
+CREATE TABLE absent_refs (
+    project_id      INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    git_branch      TEXT NOT NULL,
+    first_absent_at DATETIME NOT NULL,
+    PRIMARY KEY (project_id, git_branch)
+);
+
+CREATE TABLE retired_versions (
+    project_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    version     TEXT NOT NULL,
+    version_num INTEGER NOT NULL,
+    retired_at  DATETIME NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (project_id, version)
+);
+
 CREATE TABLE server_settings (
     name       TEXT PRIMARY KEY,
     value      TEXT NOT NULL,

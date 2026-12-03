@@ -81,8 +81,19 @@ func TestDeletedBranches_EvictsOnlyConfirmedGone(t *testing.T) {
 	}
 
 	ret := New(d, store, Config{RecencyGuard: time.Hour, DeletedBranchWindow: 24 * time.Hour, Enforce: true})
-	ret.clock = futureClock()
+	ret.clock = clockAt(0)
 
+	first, err := ret.RunDeletedBranches(ctx, rc)
+	require.NoError(t, err)
+	assert.Empty(t, first.DeletedBranchReleases, "the first pass that finds a branch gone deletes nothing")
+	for _, c := range first.BranchChecks {
+		if c.Branch == "feature/x" || c.Branch == "8/merge" {
+			assert.Equal(t, BranchAbsent, c.State, c.Branch)
+			assert.Equal(t, c.AbsentSince.Add(24*time.Hour), c.DeleteAfter, c.Branch)
+		}
+	}
+
+	ret.clock = clockAt(25 * time.Hour)
 	plan, err := ret.PlanDeletedBranches(ctx, rc)
 	require.NoError(t, err)
 	assert.False(t, plan.Enforced)
@@ -138,30 +149,101 @@ func TestDeletedBranches_RecencyGuardKeepsNewBuilds(t *testing.T) {
 	assert.True(t, ok)
 }
 
-// A build younger than the window stays, although its branch is gone and it is
-// past the recency guard.
-func TestDeletedBranches_WindowKeepsBuildsYoungerThanIt(t *testing.T) {
+// clockAt is a clock a fixed time after a base that makes every release old.
+func clockAt(after time.Duration) func() time.Time {
+	base := time.Now().Add(365 * 24 * time.Hour).Truncate(time.Second)
+	return func() time.Time { return base.Add(after) }
+}
+
+const day = 24 * time.Hour
+
+// The window counts from the first pass that finds the branch gone. The age of
+// the build does not shorten it.
+func TestDeletedBranches_WindowCountsFromTheFirstAbsence(t *testing.T) {
 	t.Serial()
 	d, store, _ := setup(t)
 	ctx := context.Background()
 	app := linkedProject(t, d, "app", "o/app", "main")
-	key := putRelease(t, d, store, app.ID, "1", 1, "feature", "young")
+	key := putRelease(t, d, store, app.ID, "1", 1, "feature", "old")
 	rc := fakeRefs{defaults: map[string]string{"o/app": "main"}}
 
-	ret := New(d, store, Config{RecencyGuard: time.Hour, DeletedBranchWindow: 30 * 24 * time.Hour, Enforce: true})
-	ret.clock = func() time.Time { return time.Now().Add(29 * 24 * time.Hour) }
+	ret := New(d, store, Config{RecencyGuard: time.Hour, DeletedBranchWindow: 30 * day, Enforce: true})
+	for _, after := range []time.Duration{0, 29 * day} {
+		ret.clock = clockAt(after)
+		rep, err := ret.RunDeletedBranches(ctx, rc)
+		require.NoError(t, err)
+		assert.Empty(t, rep.DeletedBranchReleases)
+		require.Len(t, rep.BranchChecks, 1)
+		assert.Equal(t, BranchAbsent, rep.BranchChecks[0].State)
+		ok, _ := store.Exists(ctx, key)
+		assert.True(t, ok, "a build stays while its branch is gone for less than the window")
+	}
+
+	ret.clock = clockAt(31 * day)
 	rep, err := ret.RunDeletedBranches(ctx, rc)
 	require.NoError(t, err)
-	assert.Empty(t, rep.DeletedBranchReleases)
+	assert.Len(t, rep.DeletedBranchReleases, 1)
 	ok, _ := store.Exists(ctx, key)
-	assert.True(t, ok, "a build inside the window stays")
+	assert.False(t, ok, "a build goes after its branch stayed gone for the window")
+}
 
-	ret.clock = func() time.Time { return time.Now().Add(31 * 24 * time.Hour) }
-	rep, err = ret.RunDeletedBranches(ctx, rc)
+// A branch that someone deleted and pushed again keeps its builds. A later
+// deletion starts a new wait.
+func TestDeletedBranches_BranchThatComesBackKeepsItsBuilds(t *testing.T) {
+	t.Serial()
+	d, store, _ := setup(t)
+	ctx := context.Background()
+	app := linkedProject(t, d, "app", "o/app", "main")
+	key := putRelease(t, d, store, app.ID, "1", 1, "feature", "kept")
+	gone := fakeRefs{defaults: map[string]string{"o/app": "main"}}
+	back := fakeRefs{defaults: map[string]string{"o/app": "main"}, present: set.Of("o/app:feature")}
+
+	ret := New(d, store, Config{RecencyGuard: time.Hour, DeletedBranchWindow: 30 * day, Enforce: true})
+	steps := []struct {
+		after time.Duration
+		refs  fakeRefs
+		state string
+	}{
+		{0, gone, BranchAbsent},
+		{10 * day, back, BranchPresent},
+		{20 * day, gone, BranchAbsent},
+		{45 * day, gone, BranchAbsent},
+	}
+	for _, s := range steps {
+		ret.clock = clockAt(s.after)
+		rep, err := ret.RunDeletedBranches(ctx, s.refs)
+		require.NoError(t, err)
+		require.Len(t, rep.BranchChecks, 1)
+		assert.Equal(t, s.state, rep.BranchChecks[0].State, "after %s", s.after)
+		assert.Empty(t, rep.DeletedBranchReleases, "after %s", s.after)
+	}
+	ok, _ := store.Exists(ctx, key)
+	assert.True(t, ok, "the second wait started on day 20, so day 45 is inside it")
+
+	ret.clock = clockAt(51 * day)
+	rep, err := ret.RunDeletedBranches(ctx, gone)
 	require.NoError(t, err)
 	assert.Len(t, rep.DeletedBranchReleases, 1)
-	ok, _ = store.Exists(ctx, key)
-	assert.False(t, ok, "a build past the window goes")
+}
+
+// A preview records the absence too, so the wait can start from a check.
+func TestDeletedBranches_PlanStartsTheWait(t *testing.T) {
+	t.Serial()
+	d, store, _ := setup(t)
+	ctx := context.Background()
+	app := linkedProject(t, d, "app", "o/app", "main")
+	putRelease(t, d, store, app.ID, "1", 1, "feature", "old")
+	rc := fakeRefs{defaults: map[string]string{"o/app": "main"}}
+
+	ret := New(d, store, Config{RecencyGuard: time.Hour, DeletedBranchWindow: 30 * day, Enforce: true})
+	ret.clock = clockAt(0)
+	_, err := ret.PlanDeletedBranches(ctx, rc)
+	require.NoError(t, err)
+
+	ret.clock = clockAt(31 * day)
+	rep, err := ret.RunDeletedBranches(ctx, rc)
+	require.NoError(t, err)
+	assert.Len(t, rep.DeletedBranchReleases, 1)
 }
 
 // A repository name can pass to another repository. That one has none of the
@@ -176,7 +258,7 @@ func TestDeletedBranches_AnotherRepositoryUnderTheNameKeepsBuilds(t *testing.T) 
 	key := putRelease(t, d, store, p.ID, "1", 1, "feature", "mine")
 
 	ret := New(d, store, Config{RecencyGuard: time.Hour, DeletedBranchWindow: 24 * time.Hour, Enforce: true})
-	ret.clock = futureClock()
+	ret.clock = clockAt(0)
 
 	other := fakeRefs{defaults: map[string]string{"o/app": "main"}, ids: map[string]string{"o/app": "999"}}
 	rep, err := ret.RunDeletedBranches(ctx, other)
@@ -189,6 +271,12 @@ func TestDeletedBranches_AnotherRepositoryUnderTheNameKeepsBuilds(t *testing.T) 
 	assert.True(t, ok, "a build stays when the repository id differs")
 
 	same := fakeRefs{defaults: map[string]string{"o/app": "main"}, ids: map[string]string{"o/app": "111"}}
+	rep, err = ret.RunDeletedBranches(ctx, same)
+	require.NoError(t, err)
+	require.Len(t, rep.BranchChecks, 1)
+	assert.Equal(t, BranchAbsent, rep.BranchChecks[0].State, "the other repository's 404 started no wait")
+
+	ret.clock = clockAt(25 * time.Hour)
 	rep, err = ret.RunDeletedBranches(ctx, same)
 	require.NoError(t, err)
 	assert.Len(t, rep.DeletedBranchReleases, 1, "the recorded repository confirms the branch is gone")

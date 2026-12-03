@@ -6,6 +6,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/wow-look-at-my/buildhost/internal/auth"
 )
@@ -38,6 +39,8 @@ func (GitHubRefChecker) Open(ctx context.Context, repo string) (RepoRefs, error)
 // The states of a BranchCheck. Only BranchDeleted releases are evicted.
 const (
 	BranchDeleted = "deleted"
+	// BranchAbsent is a branch GitHub does not hold, for less time than the window.
+	BranchAbsent  = "absent"
 	BranchPresent = "present"
 	BranchDefault = "default"
 	BranchUnknown = "unknown"
@@ -51,16 +54,18 @@ type BranchCheck struct {
 	State       string
 	Error       string
 	Releases    int
+	// AbsentSince is the first pass that found the branch gone. DeleteAfter is AbsentSince plus the window.
+	AbsentSince time.Time
+	DeleteAfter time.Time
 }
 
-// PlanDeletedBranches computes what RunDeletedBranches would delete, and
-// changes nothing.
+// PlanDeletedBranches computes what RunDeletedBranches would delete.
 func (r *Retention) PlanDeletedBranches(ctx context.Context, rc RefChecker) (Report, error) {
 	return r.deletedBranches(ctx, rc, false)
 }
 
-// RunDeletedBranches deletes every release older than the deleted-branch window
-// on a non-default branch that GitHub confirms is gone from the project's repo.
+// RunDeletedBranches deletes every release past the recency guard on a
+// non-default branch.
 func (r *Retention) RunDeletedBranches(ctx context.Context, rc RefChecker) (Report, error) {
 	return r.deletedBranches(ctx, rc, r.cfg.Enforce)
 }
@@ -70,9 +75,8 @@ func (r *Retention) deletedBranches(ctx context.Context, rc RefChecker, enforce 
 	if r.cfg.DeletedBranchWindow <= 0 {
 		return rep, nil
 	}
-	// A build must be past the window and past the recency guard.
-	age := max(r.cfg.DeletedBranchWindow, r.cfg.RecencyGuard)
-	rows, err := r.db.ListNonDefaultBranchReleases(ctx, r.clock().Add(-age))
+	now := r.clock()
+	rows, err := r.db.ListNonDefaultBranchReleases(ctx, now.Add(-r.cfg.RecencyGuard))
 	if err != nil {
 		return rep, fmt.Errorf("list non-default branch releases: %w", err)
 	}
@@ -123,7 +127,22 @@ func (r *Retention) deletedBranches(ctx context.Context, rc RefChecker, enforce 
 				case present:
 					c.State = BranchPresent
 				default:
-					c.State = BranchDeleted
+					// One deletes nothing. The branch must stay gone for the whole window.
+					since, err := r.db.RefAbsentSince(ctx, row.ProjectID, row.GitBranch, now)
+					if err != nil {
+						return rep, err
+					}
+					c.AbsentSince, c.DeleteAfter = since, since.Add(r.cfg.DeletedBranchWindow)
+					c.State = BranchAbsent
+					if !now.Before(c.DeleteAfter) {
+						c.State = BranchDeleted
+					}
+				}
+			}
+			if c.State == BranchPresent || c.State == BranchDefault {
+				// A branch that exists again starts a new wait if it goes away later.
+				if err := r.db.ClearRefAbsent(ctx, row.ProjectID, row.GitBranch); err != nil {
+					return rep, fmt.Errorf("clear ref absence: %w", err)
 				}
 			}
 			if c.State == BranchUnknown {

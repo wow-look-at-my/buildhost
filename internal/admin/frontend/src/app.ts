@@ -1333,7 +1333,7 @@ const renderRetention = function (d: RetentionData): void {
     html += "</div>";
 
     html += '<div class="card"><h2>Deleted branches</h2>';
-    html += '<p class="muted">Deletes every build on a non-default branch that GitHub confirms is gone from the project&#39;s repo. A branch, a tag, or an open pull request with that name keeps its builds. So does any branch GitHub does not answer for, and any build younger than the deleted-branch window in the policy above. Site deployments are not included: a site stores a sanitized branch name, so GitHub cannot confirm it.</p>';
+    html += '<p class="muted">Deletes every build on a non-default branch that stayed gone from the project&#39;s repo for the whole deleted-branch window in the policy above. The wait starts at the first check that finds the branch gone, so one check deletes nothing. A branch that comes back starts a new wait. A branch, a tag, or an open pull request with that name keeps its builds. So does any branch GitHub does not answer for, and anything inside the recency guard. The version of a deleted build is never given to another build. Site deployments are not included: a site stores a sanitized branch name, so GitHub cannot confirm it.</p>';
     html += '<div id="deleted-branches" style="margin-top:16px"></div>';
     html += '<div class="row-actions" style="margin-top:16px">';
     html += '<button class="btn" onclick="App.checkDeletedBranches(this)">Check branches on GitHub</button> ';
@@ -1441,7 +1441,16 @@ const runRetention = function (): void {
     }).catch(function (e) { alert(failText("run GC", e)); });
 };
 
-const BRANCH_STATE_BADGE: Record<string, string> = { deleted: "danger", present: "success", default: "info", unknown: "warning" };
+const BRANCH_STATE_BADGE: Record<string, string> = { deleted: "danger", absent: "neutral", present: "success", default: "info", unknown: "warning" };
+
+// branchNote says when a gone branch was first seen gone, and when its builds can go.
+const branchNote = function (b: RetentionBranch): string {
+    if (b.error) return b.error;
+    if (!b.absent_since) return "";
+    var note = "gone since " + new Date(b.absent_since).toLocaleDateString();
+    if (b.state === "absent") note += ", builds kept until " + new Date(b.delete_after).toLocaleDateString();
+    return note;
+};
 
 const renderDeletedBranches = function (rep: DeletedBranchesReport): void {
     var el = document.getElementById("deleted-branches");
@@ -1458,13 +1467,14 @@ const renderDeletedBranches = function (rep: DeletedBranchesReport): void {
     if (branches.length === 0) {
         html += '<tr><td colspan="5" class="empty">' + (rep.deleted_branch_days === 0
             ? "The deleted-branch window is 0, so this pass is off"
-            : "No non-default branch builds older than the deleted-branch window") + "</td></tr>";
+            : "No non-default branch builds outside the recency guard") + "</td></tr>";
     }
     for (var i = 0; i < branches.length; i++) {
         var b = branches[i];
         html += "<tr><td><a href='#/projects/" + h(b.project_name) + "'>" + h(b.project_name) + "</a></td>";
         html += "<td>" + h(b.github_repo) + "</td><td>" + h(b.branch) + "</td><td>" + h(b.releases) + "</td>";
-        html += "<td>" + badge(BRANCH_STATE_BADGE[b.state] || "neutral", b.state) + (b.error ? ' <span class="muted">' + h(b.error) + "</span>" : "") + "</td></tr>";
+        var note = branchNote(b);
+        html += "<td>" + badge(BRANCH_STATE_BADGE[b.state] || "neutral", b.state) + (note ? ' <span class="muted">' + h(note) + "</span>" : "") + "</td></tr>";
     }
     html += "</tbody></table>";
     el.innerHTML = html;
@@ -1960,9 +1970,10 @@ const demoData: Record<string, unknown> = {
             { project_name: "myapp", project_id: 1, branch: "feature-x", version: "4", reason: "deleted-branch" }
         ],
         branches: [
-            { project_name: "myapp", github_repo: "myorg/myapp", branch: "feature-x", state: "deleted", error: "", releases: 2 },
-            { project_name: "myapp", github_repo: "myorg/myapp", branch: "release", state: "present", error: "", releases: 3 },
-            { project_name: "cli-tool", github_repo: "myorg/cli-tool", branch: "fix-y", state: "unknown", error: "GitHub answered 403 for myorg/cli-tool/branches/fix-y", releases: 1 }
+            { project_name: "myapp", github_repo: "myorg/myapp", branch: "feature-x", state: "deleted", error: "", releases: 2, absent_since: "2026-01-02T00:00:00Z", delete_after: "2026-02-01T00:00:00Z" },
+            { project_name: "myapp", github_repo: "myorg/myapp", branch: "old-idea", state: "absent", error: "", releases: 1, absent_since: "2026-02-10T00:00:00Z", delete_after: "2026-03-12T00:00:00Z" },
+            { project_name: "myapp", github_repo: "myorg/myapp", branch: "release", state: "present", error: "", releases: 3, absent_since: "", delete_after: "" },
+            { project_name: "cli-tool", github_repo: "myorg/cli-tool", branch: "fix-y", state: "unknown", error: "GitHub answered 403 for myorg/cli-tool/branches/fix-y", releases: 1, absent_since: "", delete_after: "" }
         ]
     },
     "/retention/inventory": {

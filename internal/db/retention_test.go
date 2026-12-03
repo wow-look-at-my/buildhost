@@ -170,6 +170,50 @@ func TestEvictReleases_DryRunChangesNothing(t *testing.T) {
 	assert.NoError(t, err)
 }
 
+// The version of a deleted published release is never given to another
+// release. An unpublished release served no download, so its version is free.
+func TestEvictReleases_RetiresThePublishedVersion(t *testing.T) {
+	t.Serial()
+	d := openTestDB(t)
+	ctx := context.Background()
+	p := createTestProject(t, d)
+
+	ids := map[string]int64{}
+	for i, v := range []string{"1", "2", "3"} {
+		r := &Release{ProjectID: p.ID, Version: v, VersionNum: int64(i + 1), GitBranch: "feature"}
+		require.NoError(t, d.CreateRelease(ctx, r))
+		if v != "3" {
+			require.NoError(t, d.PublishRelease(ctx, r.ID))
+		}
+		ids[v] = r.ID
+	}
+
+	retired := func() int {
+		var n int
+		require.NoError(t, d.DB.QueryRowContext(ctx, "SELECT COUNT(*) FROM retired_versions").Scan(&n))
+		return n
+	}
+
+	_, _, err := d.EvictReleases(ctx, []int64{ids["2"], ids["3"]}, false)
+	require.NoError(t, err)
+	assert.Zero(t, retired(), "a dry run retires nothing")
+
+	_, _, err = d.EvictReleases(ctx, []int64{ids["2"], ids["3"]}, true)
+	require.NoError(t, err)
+	assert.Equal(t, 1, retired(), "only the published release retires its version")
+
+	next, err := d.NextVersionNum(ctx, p.ID)
+	require.NoError(t, err)
+	assert.Equal(t, int64(3), next, "the number of the deleted published release is skipped")
+
+	err = d.CreateRelease(ctx, &Release{ProjectID: p.ID, Version: "2", VersionNum: 2})
+	assert.ErrorIs(t, err, ErrVersionRetired)
+	assert.ErrorIs(t, err, ErrConflict)
+
+	assert.NoError(t, d.CreateRelease(ctx, &Release{ProjectID: p.ID, Version: "3", VersionNum: 3}),
+		"the unpublished release's version is free")
+}
+
 func TestEvictReleases_Empty(t *testing.T) {
 	t.Serial()
 	d := openTestDB(t)

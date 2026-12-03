@@ -316,9 +316,12 @@ export interface RetentionBranch {
     project_name: string;
     github_repo: string;
     branch: string;
-    state: "deleted" | "present" | "default" | "unknown";
+    state: "deleted" | "absent" | "present" | "default" | "unknown";
     error: string;
     releases: number;
+    // RFC 3339 times, empty for a branch that is not gone.
+    absent_since: string;
+    delete_after: string;
 }
 
 export interface DeletedBranchesReport extends RetentionPreview {

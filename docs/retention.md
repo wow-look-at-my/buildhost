@@ -20,9 +20,15 @@ NOTE: there is no standalone repackage-cache eviction. A non-OCI format is regen
 
 ## Deleted branches
 
-The Retention page has a **Deleted branches** card. It runs a separate pass, `RunDeletedBranches` in `internal/retention/deletedbranches.go`, through `GET /api/retention/deleted-branches` (preview) and `POST /api/retention/deleted-branches` (delete, with the same in-flight guard). The pass lists every release older than the deleted-branch window on a branch other than its project's default, for projects with a `github_repo`. The window is `deleted_branch_days` in the policy, set on the Retention page and seeded from `BUILDHOST_RETENTION_DELETED_BRANCH_DAYS`. A window of 0 turns the pass off. A build inside the recency guard also stays.
+The Retention page has a **Deleted branches** card. It runs a separate pass, `RunDeletedBranches` in `internal/retention/deletedbranches.go`, through `GET /api/retention/deleted-branches` (preview) and `POST /api/retention/deleted-branches` (delete, with the same in-flight guard). The pass lists every release older than the recency guard on a branch other than its project's default, for projects with a `github_repo`. It then asks GitHub about each branch through the mirror. `buildhost gc` does not run this pass: only the dashboard does, because the dashboard shows a preview first.
 
-`buildhost gc` runs the same pass after its sweep. It then asks GitHub about each branch through the mirror (`auth.GitHubRefPresent`).
+One deletes nothing. The first pass that finds a branch gone records the time in `absent_refs`. A preview counts as a pass. The builds go when a later pass finds the branch still gone and the deleted-branch window passed since that time. A pass that finds the branch again removes the record, so a branch that was deleted and pushed again starts a new wait. The window is `deleted_branch_days` in the policy, set on the Retention page and seeded from `BUILDHOST_RETENTION_DELETED_BRANCH_DAYS`.
+
+A window of 0 turns the pass off.
+
+## A deleted version is never used again
+
+A download URL of a published release is served as immutable. A cache can hold its bytes after retention deletes the release. `deleteReleaseRows` therefore writes the version of each published release it deletes to `retired_versions`. `NextVersionNum` counts those numbers, so an auto or next-patch version skips them. `db.CreateRelease` answers `ErrVersionRetired` for a named version that is retired, and the API reports it as a 409. An unpublished release served no download, so its version stays free.
 
 A build records `GITHUB_REF_NAME`. A branch name can also be a tag or `<pr>/merge`. A release goes only when GitHub answered for the repository, the name is not its live default branch. GitHub answered 404 for a branch and a tag of that name. A `<pr>/merge` name goes when its pull request is closed or missing, and no branch or tag carries that name. Any other answer marks the branch `unknown` and keeps it.
 

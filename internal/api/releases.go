@@ -166,6 +166,10 @@ func (h *Handler) CreateRelease(w http.ResponseWriter, r *http.Request) {
 		err = h.DB.CreateRelease(r.Context(), rel)
 	}
 	if err != nil {
+		if errors.Is(err, db.ErrVersionRetired) {
+			jsonError(w, http.StatusConflict, "version "+rel.Version+" belonged to a release that retention deleted, and a version is never used again")
+			return
+		}
 		if errors.Is(err, db.ErrConflict) {
 			jsonError(w, http.StatusConflict, "release already exists")
 			return

@@ -17,7 +17,7 @@ import (
 type Config struct {
 	KeepN        int
 	RecencyGuard time.Duration
-	// DeletedBranchWindow is the minimum age of a build the deleted-branch pass removes. Zero turns the pass off.
+	// DeletedBranchWindow is how long a branch must stay gone before the deleted-branch pass removes its builds. Zero turns the pass off.
 	DeletedBranchWindow time.Duration
 	Enforce             bool
 }

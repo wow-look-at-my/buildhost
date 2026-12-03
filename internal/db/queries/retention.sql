@@ -57,6 +57,26 @@ DELETE FROM oci_tags WHERE release_id = ?;
 -- name: DeleteReleaseArtifacts :exec
 DELETE FROM artifacts WHERE release_id = ?;
 
+-- name: RetireReleaseVersion :exec
+-- Runs before the release row goes. Only a published release has served a
+-- download, so only its version is retired.
+INSERT OR IGNORE INTO retired_versions (project_id, version, version_num)
+SELECT project_id, version, version_num FROM releases WHERE releases.id = ? AND published = 1;
+
+-- name: CountRetiredVersion :one
+SELECT COUNT(*) FROM retired_versions WHERE project_id = ? AND version = ?;
+
+-- name: MarkRefAbsent :exec
+-- Keeps the first time, so a later pass does not restart the wait.
+INSERT OR IGNORE INTO absent_refs (project_id, git_branch, first_absent_at)
+VALUES (sqlc.arg(project_id), sqlc.arg(git_branch), datetime(sqlc.arg(first_absent_at)));
+
+-- name: GetRefAbsentSince :one
+SELECT first_absent_at FROM absent_refs WHERE project_id = ? AND git_branch = ?;
+
+-- name: ClearRefAbsent :exec
+DELETE FROM absent_refs WHERE project_id = ? AND git_branch = ?;
+
 -- name: DeleteReleaseRow :exec
 DELETE FROM releases WHERE id = ?;
 

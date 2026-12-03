@@ -52,7 +52,29 @@ func TestAdminRetention_DeletedBranches(t *testing.T) {
 	_, err := database.DB.ExecContext(ctx, "UPDATE releases SET created_at = datetime('now', '-40 days')")
 	require.NoError(t, err)
 
+	// The first check finds the branch gone and starts the wait. It lists nothing to delete.
 	rec := serve(srv, "GET", "/api/retention/deleted-branches", nil)
+	require.Equal(t, 200, rec.Code)
+	var first map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &first))
+	assert.Equal(t, float64(0), first["release_count"])
+	for _, b := range first["branches"].([]any) {
+		branch := b.(map[string]any)
+		if branch["branch"] == "gone" {
+			assert.Equal(t, "absent", branch["state"])
+			assert.NotEmpty(t, branch["absent_since"])
+			assert.NotEmpty(t, branch["delete_after"])
+		}
+	}
+	rec = serve(srv, "POST", "/api/retention/deleted-branches", nil)
+	require.Equal(t, 200, rec.Code)
+	_, err = database.GetRelease(ctx, p.ID, "gone")
+	require.NoError(t, err, "a delete inside the wait removes nothing")
+
+	_, err = database.DB.ExecContext(ctx, "UPDATE absent_refs SET first_absent_at = datetime('now', '-40 days')")
+	require.NoError(t, err)
+
+	rec = serve(srv, "GET", "/api/retention/deleted-branches", nil)
 	require.Equal(t, 200, rec.Code)
 	var plan map[string]any
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &plan))
