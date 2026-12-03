@@ -24,6 +24,22 @@ func (q *Queries) ClearRefAbsent(ctx context.Context, arg ClearRefAbsentParams) 
 	return err
 }
 
+const countKnownRef = `-- name: CountKnownRef :one
+SELECT COUNT(*) FROM known_refs WHERE project_id = ? AND git_branch = ?
+`
+
+type CountKnownRefParams struct {
+	ProjectID int64  `json:"project_id"`
+	GitBranch string `json:"git_branch"`
+}
+
+func (q *Queries) CountKnownRef(ctx context.Context, arg CountKnownRefParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countKnownRef, arg.ProjectID, arg.GitBranch)
+	var count int64
+	err := row.Scan(&count)
+	return count, err
+}
+
 const countRetiredVersion = `-- name: CountRetiredVersion :one
 SELECT COUNT(*) FROM retired_versions WHERE project_id = ? AND version = ?
 `
@@ -845,6 +861,20 @@ type MarkRefAbsentParams struct {
 // Keeps the first time, so a later pass does not restart the wait.
 func (q *Queries) MarkRefAbsent(ctx context.Context, arg MarkRefAbsentParams) error {
 	_, err := q.db.ExecContext(ctx, markRefAbsent, arg.ProjectID, arg.GitBranch, arg.FirstAbsentAt)
+	return err
+}
+
+const markRefKnown = `-- name: MarkRefKnown :exec
+INSERT OR IGNORE INTO known_refs (project_id, git_branch) VALUES (?, ?)
+`
+
+type MarkRefKnownParams struct {
+	ProjectID int64  `json:"project_id"`
+	GitBranch string `json:"git_branch"`
+}
+
+func (q *Queries) MarkRefKnown(ctx context.Context, arg MarkRefKnownParams) error {
+	_, err := q.db.ExecContext(ctx, markRefKnown, arg.ProjectID, arg.GitBranch)
 	return err
 }
 

@@ -40,12 +40,12 @@ func (GitHubRefChecker) Open(ctx context.Context, repo string) (RepoRefs, error)
 const (
 	BranchDeleted = "deleted"
 	// BranchAbsent is a branch GitHub does not hold, for less time than the window.
-	BranchAbsent  = "absent"
+	BranchAbsent = "absent"
 	// BranchUnverified is a label GitHub does not hold and buildhost never saw in the repository. Its builds stay.
 	BranchUnverified = "unverified"
 	BranchPresent    = "present"
-	BranchDefault = "default"
-	BranchUnknown = "unknown"
+	BranchDefault    = "default"
+	BranchUnknown    = "unknown"
 )
 
 // BranchCheck is the answer for one non-default branch of one project.

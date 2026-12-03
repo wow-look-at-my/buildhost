@@ -104,6 +104,12 @@ type GoproxyVersion struct {
 	FetchedAt     time.Time  `json:"fetched_at"`
 }
 
+type KnownRef struct {
+	ProjectID int64     `json:"project_id"`
+	GitBranch string    `json:"git_branch"`
+	KnownAt   time.Time `json:"known_at"`
+}
+
 type MirrorBlob struct {
 	Upstream   string    `json:"upstream"`
 	Digest     string    `json:"digest"`
