@@ -45,7 +45,7 @@ func TestAdminRetention_DeletedBranches(t *testing.T) {
 		require.NoError(t, database.CreateRelease(ctx, r))
 		require.NoError(t, database.PublishRelease(ctx, r.ID))
 	}
-	_, err := database.DB.ExecContext(ctx, "UPDATE releases SET created_at = datetime('now', '-2 days')")
+	_, err := database.DB.ExecContext(ctx, "UPDATE releases SET created_at = datetime('now', '-40 days')")
 	require.NoError(t, err)
 
 	rec := serve(srv, "GET", "/api/retention/deleted-branches", nil)
@@ -57,6 +57,19 @@ func TestAdminRetention_DeletedBranches(t *testing.T) {
 	require.Len(t, plan["branches"], 2)
 	_, err = database.GetRelease(ctx, p.ID, "gone")
 	require.NoError(t, err, "the preview deletes nothing")
+	assert.Equal(t, float64(30), plan["deleted_branch_days"])
+
+	// A zero window turns the pass off: the delete removes nothing.
+	require.NoError(t, database.UpdateRetentionSettings(ctx, 10, 24, 0))
+	rec = serve(srv, "POST", "/api/retention/deleted-branches", nil)
+	require.Equal(t, 200, rec.Code)
+	var off map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &off))
+	assert.Equal(t, float64(0), off["release_count"])
+	assert.Equal(t, float64(0), off["deleted_branch_days"])
+	_, err = database.GetRelease(ctx, p.ID, "gone")
+	require.NoError(t, err, "an off pass deletes nothing")
+	require.NoError(t, database.UpdateRetentionSettings(ctx, 10, 24, 30))
 
 	atomic.AddInt64(&inflightWrites, 1)
 	rec = serve(srv, "POST", "/api/retention/deleted-branches", nil)

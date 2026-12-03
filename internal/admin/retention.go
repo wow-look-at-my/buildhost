@@ -148,8 +148,8 @@ func (s *Server) apiDeletedBranches(w http.ResponseWriter, r *http.Request) {
 }
 
 // apiRunDeletedBranches (POST /api/retention/deleted-branches) deletes every
-// build older than the recency guard on a non-default branch that GitHub
-// confirms is gone.
+// build older than the deleted-branch window on a non-default branch that
+// GitHub confirms is gone.
 func (s *Server) apiRunDeletedBranches(w http.ResponseWriter, r *http.Request) {
 	if n := InflightWrites(); n > 0 {
 		http.Error(w, fmt.Sprintf("%d write(s) in flight; retry when idle", n), http.StatusConflict)
@@ -174,7 +174,10 @@ func (s *Server) deletedBranches(w http.ResponseWriter, r *http.Request, enforce
 		slog.Warn("deleted-branch builds removed via admin dashboard",
 			"releases", rep.Releases(), "blobs_freed", rep.BlobsDeleted, "bytes_freed", rep.ReclaimableBytes)
 	}
-	s.writeJSON(w, reportJSON(rep))
+	out := reportJSON(rep)
+	// Zero means the pass is off, which an empty branch list alone does not say.
+	out["deleted_branch_days"] = settings.DeletedBranchDays
+	s.writeJSON(w, out)
 }
 
 func (s *Server) retentionError(w http.ResponseWriter, r *http.Request, err error) {

@@ -128,3 +128,47 @@ func TestDeletedBranches_RecencyGuardKeepsNewBuilds(t *testing.T) {
 	ok, _ := store.Exists(ctx, key)
 	assert.True(t, ok)
 }
+
+// A build younger than the window stays, although its branch is gone and it is
+// past the recency guard.
+func TestDeletedBranches_WindowKeepsBuildsYoungerThanIt(t *testing.T) {
+	t.Serial()
+	d, store, _ := setup(t)
+	ctx := context.Background()
+	app := linkedProject(t, d, "app", "o/app", "main")
+	key := putRelease(t, d, store, app.ID, "1", 1, "feature", "young")
+	rc := fakeRefs{defaults: map[string]string{"o/app": "main"}}
+
+	ret := New(d, store, Config{RecencyGuard: time.Hour, DeletedBranchWindow: 30 * 24 * time.Hour, Enforce: true})
+	ret.clock = func() time.Time { return time.Now().Add(29 * 24 * time.Hour) }
+	rep, err := ret.RunDeletedBranches(ctx, rc)
+	require.NoError(t, err)
+	assert.Empty(t, rep.DeletedBranchReleases)
+	ok, _ := store.Exists(ctx, key)
+	assert.True(t, ok, "a build inside the window stays")
+
+	ret.clock = func() time.Time { return time.Now().Add(31 * 24 * time.Hour) }
+	rep, err = ret.RunDeletedBranches(ctx, rc)
+	require.NoError(t, err)
+	assert.Len(t, rep.DeletedBranchReleases, 1)
+	ok, _ = store.Exists(ctx, key)
+	assert.False(t, ok, "a build past the window goes")
+}
+
+// A zero window turns the pass off. It asks GitHub nothing and deletes nothing.
+func TestDeletedBranches_ZeroWindowTurnsThePassOff(t *testing.T) {
+	t.Serial()
+	d, store, _ := setup(t)
+	ctx := context.Background()
+	app := linkedProject(t, d, "app", "o/app", "main")
+	key := putRelease(t, d, store, app.ID, "1", 1, "feature", "old")
+
+	ret := New(d, store, Config{RecencyGuard: time.Hour, Enforce: true})
+	ret.clock = futureClock()
+	rep, err := ret.RunDeletedBranches(ctx, fakeRefs{defaults: map[string]string{"o/app": "main"}})
+	require.NoError(t, err)
+	assert.Empty(t, rep.DeletedBranchReleases)
+	assert.Empty(t, rep.BranchChecks)
+	ok, _ := store.Exists(ctx, key)
+	assert.True(t, ok)
+}

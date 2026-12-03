@@ -1297,6 +1297,7 @@ const renderRetention = function (d: RetentionData): void {
     html += '<div style="display:flex;gap:24px;flex-wrap:wrap;align-items:flex-end">';
     html += '<label>Keep per branch<br><input class="form-input form-input-sm" type="number" id="ret-keepn" min="0" max="100000" value="' + h(d.keep_n) + '"></label>';
     html += '<label>Recency guard (hours)<br><input class="form-input form-input-sm" type="number" id="ret-recency" min="0" max="87600" value="' + h(d.recency_hours) + '"></label>';
+    html += '<label>Deleted-branch window (days, 0 = off)<br><input class="form-input form-input-sm" type="number" id="ret-deleted-days" min="0" max="36500" value="' + h(d.deleted_branch_days) + '"></label>';
     html += '<button class="btn btn-primary" type="submit">Save policy</button>';
     html += "</div></form></div>";
 
@@ -1332,7 +1333,7 @@ const renderRetention = function (d: RetentionData): void {
     html += "</div>";
 
     html += '<div class="card"><h2>Deleted branches</h2>';
-    html += '<p class="muted">Deletes every build on a non-default branch that GitHub confirms is gone from the project&#39;s repo. A branch, a tag, or an open pull request with that name keeps its builds. So does any branch GitHub does not answer for, and anything inside the recency guard. Site deployments are not included: a site stores a sanitized branch name, so GitHub cannot confirm it.</p>';
+    html += '<p class="muted">Deletes every build on a non-default branch that GitHub confirms is gone from the project&#39;s repo. A branch, a tag, or an open pull request with that name keeps its builds. So does any branch GitHub does not answer for, and any build younger than the deleted-branch window in the policy above. Site deployments are not included: a site stores a sanitized branch name, so GitHub cannot confirm it.</p>';
     html += '<div id="deleted-branches" style="margin-top:16px"></div>';
     html += '<div class="row-actions" style="margin-top:16px">';
     html += '<button class="btn" onclick="App.checkDeletedBranches(this)">Check branches on GitHub</button> ';
@@ -1347,10 +1348,11 @@ const renderRetention = function (d: RetentionData): void {
             e.preventDefault();
             var keepN = parseInt((document.getElementById("ret-keepn") as HTMLInputElement | HTMLSelectElement).value, 10);
             var recency = parseInt((document.getElementById("ret-recency") as HTMLInputElement | HTMLSelectElement).value, 10);
+            var deletedDays = parseInt((document.getElementById("ret-deleted-days") as HTMLInputElement).value, 10);
             fetch("/api/retention", {
                 method: "PUT",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ keep_n: keepN, recency_hours: recency })
+                body: JSON.stringify({ keep_n: keepN, recency_hours: recency, deleted_branch_days: deletedDays })
             }).then(function (res) {
                 if (!res.ok) return res.text().then(function (t) { alert("Error: " + t); });
                 return res.json().then(renderRetention);
@@ -1443,7 +1445,9 @@ const renderDeletedBranches = function (rep: DeletedBranchesReport): void {
     html += "</div>";
     html += '<table class="data-table"><thead><tr><th>Project</th><th>Repo</th><th>Branch</th><th>Builds</th><th>GitHub</th></tr></thead><tbody>';
     if (branches.length === 0) {
-        html += '<tr><td colspan="5" class="empty">No non-default branch builds outside the recency guard</td></tr>';
+        html += '<tr><td colspan="5" class="empty">' + (rep.deleted_branch_days === 0
+            ? "The deleted-branch window is 0, so this pass is off"
+            : "No non-default branch builds older than the deleted-branch window") + "</td></tr>";
     }
     for (var i = 0; i < branches.length; i++) {
         var b = branches[i];
@@ -1926,7 +1930,7 @@ const demoData: Record<string, unknown> = {
         ]
     },
     "/retention": {
-        keep_n: 10, recency_hours: 24, sweeper_enabled: false, sweeper_enforce: false,
+        keep_n: 10, recency_hours: 24, deleted_branch_days: 30, sweeper_enabled: false, sweeper_enforce: false,
         preview: {
             enforced: false, release_count: 3, keep_n_count: 2, abandoned_count: 1,
             blobs: 4, blobs_retained: 1, reclaimable_bytes: 18874368,
@@ -1938,7 +1942,7 @@ const demoData: Record<string, unknown> = {
         }
     },
     "/retention/deleted-branches": {
-        enforced: false, release_count: 2, keep_n_count: 0, abandoned_count: 0,
+        deleted_branch_days: 30, enforced: false, release_count: 2, keep_n_count: 0, abandoned_count: 0,
         blobs: 2, blobs_retained: 0, reclaimable_bytes: 12582912,
         releases: [
             { project_name: "myapp", project_id: 1, branch: "feature-x", version: "5", reason: "deleted-branch" },

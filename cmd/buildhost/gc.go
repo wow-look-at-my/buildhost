@@ -53,6 +53,10 @@ var gcCmd = &cobra.Command{
 			return fmt.Errorf("gc: %w", err)
 		}
 		// The deleted-branch rule is its own pass: it asks GitHub which branches are gone.
+		auth.SetGitHubToken(cfg.GitHubToken)
+		if err := auth.SetGitHubApp(cfg.GitHubAppID, cfg.GitHubAppPrivateKey); err != nil {
+			return fmt.Errorf("gc: GitHub App credentials: %w", err)
+		}
 		dead, err := ret.RunDeletedBranches(cmd.Context(), retention.GitHubRefChecker{})
 		if err != nil {
 			return fmt.Errorf("gc deleted branches: %w", err)
@@ -100,8 +104,12 @@ func printGCReport(rep retention.Report, settings db.RetentionSettings) {
 	} else {
 		fmt.Println("buildhost gc -- DRY RUN (nothing deleted; pass --enforce to apply)")
 	}
-	fmt.Printf("  keep-N per (project, branch): %d   recency guard: %dh\n",
-		settings.KeepN, settings.RecencyHours)
+	window := fmt.Sprintf("%dd", settings.DeletedBranchDays)
+	if settings.DeletedBranchDays == 0 {
+		window = "off"
+	}
+	fmt.Printf("  keep-N per (project, branch): %d   recency guard: %dh   deleted-branch window: %s\n",
+		settings.KeepN, settings.RecencyHours, window)
 	fmt.Printf("  releases: %d (%d past keep-N, %d abandoned, %d on deleted branches)\n",
 		rep.Releases(), len(rep.EvictedReleases), len(rep.AbandonedReleases), len(rep.DeletedBranchReleases))
 

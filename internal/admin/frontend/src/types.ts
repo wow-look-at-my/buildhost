@@ -322,6 +322,8 @@ export interface RetentionBranch {
 }
 
 export interface DeletedBranchesReport extends RetentionPreview {
+    // Zero means the pass is off.
+    deleted_branch_days: number;
     enforced: boolean;
     branches: RetentionBranch[];
 }
@@ -329,6 +331,7 @@ export interface DeletedBranchesReport extends RetentionPreview {
 export interface RetentionData {
     keep_n: number;
     recency_hours: number;
+    deleted_branch_days: number;
     sweeper_enabled: boolean;
     sweeper_enforce: boolean;
     preview: RetentionPreview;
