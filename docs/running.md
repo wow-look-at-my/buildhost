@@ -79,7 +79,7 @@ Request-path scratch (binary stripping, packing, repackaging, site archives) and
 
 - `BUILDHOST_TEMP_DIR` -- scratch root. Default: `<TMPDIR>/buildhost`. Read from the environment only, at startup. A root that cannot be created stops the server.
 - `BUILDHOST_TEMP_STALE_AGE` -- how old an orphaned scratch file or an unfinished cache entry must be before the janitor reclaims it. Default `1h`.
-- `BUILDHOST_RECOMPRESS_CACHE_SIZE` -- size bound of the cache. Default `512M`.
+- `BUILDHOST_RECOMPRESS_CACHE_SIZE` -- size bound of the cache. Default `512M`. The cache never takes more than half of the filesystem that holds the scratch root, whatever this says, and the server logs a warning. This applies when that half is the bound in force. A tmpfs at `/tmp` is that filesystem, and its bytes count against the container's memory limit.
 - `BUILDHOST_RECOMPRESS_CACHE_ENTRIES` -- entry-count bound. Default `512`.
 - `BUILDHOST_RECOMPRESS_CACHE_KEEP` -- lifetime of a cached packed binary or variant. Default `168h`. An entry that expires costs a new pack.
 - `BUILDHOST_RECOMPRESS_PER_IP` -- packs and recompressions one client address may start per window. Default `20`. `0` switches both off.
