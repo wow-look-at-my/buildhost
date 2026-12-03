@@ -18,7 +18,7 @@ type fakeRefs struct {
 	defaults map[string]string
 	ids      map[string]string // repo -> the repository id GitHub reports
 	present  set.Set[string]   // repo + ":" + name
-	broken   set.Set[string] // repo + ":" + name answers an error
+	broken   set.Set[string]   // repo + ":" + name answers an error
 }
 
 func (f fakeRefs) Open(_ context.Context, repo string) (RepoRefs, error) {
