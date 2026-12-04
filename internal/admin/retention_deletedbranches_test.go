@@ -156,7 +156,7 @@ func TestAdminRetention_DeletedBranches(t *testing.T) {
 	assert.Equal(t, float64(30), plan["deleted_branch_days"])
 
 	// A zero window turns the pass off: the delete removes nothing.
-	require.NoError(t, database.UpdateRetentionSettings(ctx, 10, 24, 0))
+	require.NoError(t, database.UpdateRetentionSettings(ctx, db.RetentionSettings{KeepN: 10, RecencyHours: 24, BranchKeepN: 1, BranchTTLDays: 7, DeletedBranchDays: 0}))
 	offID, off := runBranchJob(t, srv)
 	assert.Equal(t, float64(0), off["release_count"])
 	assert.Equal(t, float64(0), off["deleted_branch_days"])
@@ -164,7 +164,7 @@ func TestAdminRetention_DeletedBranches(t *testing.T) {
 	require.Equal(t, http.StatusOK, code)
 	_, err = database.GetRelease(ctx, p.ID, "gone")
 	require.NoError(t, err, "an off pass deletes nothing")
-	require.NoError(t, database.UpdateRetentionSettings(ctx, 10, 24, 30))
+	require.NoError(t, database.UpdateRetentionSettings(ctx, db.RetentionSettings{KeepN: 10, RecencyHours: 24, BranchKeepN: 1, BranchTTLDays: 7, DeletedBranchDays: 30}))
 
 	code, _ = deleteChecked(t, srv, planID)
 	assert.Equal(t, http.StatusConflict, code, "a delete acts only on the latest check")

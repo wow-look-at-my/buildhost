@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/wow-look-at-my/buildhost/internal/auth"
 	"github.com/wow-look-at-my/buildhost/internal/config"
 	"github.com/wow-look-at-my/buildhost/internal/db"
 	"github.com/wow-look-at-my/buildhost/internal/retention"
@@ -37,9 +38,16 @@ func (s *Server) apiRetention(w http.ResponseWriter, r *http.Request) {
 // with a fresh preview.
 func (s *Server) apiUpdateRetention(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
+	current, err := s.db.GetRetentionSettings(ctx)
+	if err != nil {
+		s.retentionError(w, r, err)
+		return
+	}
 	var body struct {
 		KeepN             *int `json:"keep_n"`
 		RecencyHours      *int `json:"recency_hours"`
+		BranchKeepN       *int `json:"branch_keep_n"`
+		BranchTTLDays     *int `json:"branch_ttl_days"`
 		DeletedBranchDays *int `json:"deleted_branch_days"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRetentionBody)).Decode(&body); err != nil {
@@ -50,26 +58,31 @@ func (s *Server) apiUpdateRetention(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "keep_n and recency_hours are required", http.StatusBadRequest)
 		return
 	}
-	if *body.KeepN < 0 || *body.KeepN > 100000 || *body.RecencyHours < 0 || *body.RecencyHours > 87600 {
-		http.Error(w, "keep_n must be 0..100000 and recency_hours 0..87600", http.StatusBadRequest)
-		return
+	// The branch fields are optional so an older client keeps the stored values.
+	next := db.RetentionSettings{
+		KeepN:             *body.KeepN,
+		RecencyHours:      *body.RecencyHours,
+		BranchKeepN:       current.BranchKeepN,
+		BranchTTLDays:     current.BranchTTLDays,
+		DeletedBranchDays: current.DeletedBranchDays,
+	}
+	if body.BranchKeepN != nil {
+		next.BranchKeepN = *body.BranchKeepN
+	}
+	if body.BranchTTLDays != nil {
+		next.BranchTTLDays = *body.BranchTTLDays
 	}
 	// An omitted deleted_branch_days carries the stored value forward.
-	current, err := s.db.GetRetentionSettings(ctx)
-	if err != nil {
-		s.retentionError(w, r, err)
-		return
-	}
-	deletedBranchDays := current.DeletedBranchDays
 	if body.DeletedBranchDays != nil {
-		deletedBranchDays = *body.DeletedBranchDays
+		next.DeletedBranchDays = *body.DeletedBranchDays
 	}
-	if deletedBranchDays < 0 || deletedBranchDays > config.MaxRetentionDeletedBranchDays {
-		http.Error(w, "deleted_branch_days must be 0..36500", http.StatusBadRequest)
+	if next.KeepN < 0 || next.KeepN > 100000 || next.BranchKeepN < 0 || next.BranchKeepN > 100000 ||
+		next.RecencyHours < 0 || next.RecencyHours > 87600 || next.BranchTTLDays < 0 || next.BranchTTLDays > 3650 ||
+		next.DeletedBranchDays < 0 || next.DeletedBranchDays > config.MaxRetentionDeletedBranchDays {
+		http.Error(w, "keep_n and branch_keep_n must be 0..100000, recency_hours 0..87600, branch_ttl_days 0..3650, deleted_branch_days 0..36500", http.StatusBadRequest)
 		return
 	}
-
-	if err := s.db.UpdateRetentionSettings(ctx, *body.KeepN, *body.RecencyHours, deletedBranchDays); err != nil {
+	if err := s.db.UpdateRetentionSettings(ctx, next); err != nil {
 		s.retentionError(w, r, err)
 		return
 	}
@@ -127,7 +140,9 @@ func (s *Server) apiRunRetention(w http.ResponseWriter, r *http.Request) {
 		s.retentionError(w, r, err)
 		return
 	}
-	rep, err := retention.New(s.db, s.store, retention.ConfigFromSettings(settings, body.Enforce)).Run(ctx)
+	rep, err := retention.New(s.db, s.store, retention.ConfigFromSettings(settings, body.Enforce)).
+		WithBranchLister(auth.GitHubBranches).
+		Run(ctx)
 	if err != nil {
 		s.retentionError(w, r, err)
 		return
@@ -151,6 +166,8 @@ func (s *Server) retentionResponse(settings db.RetentionSettings, preview retent
 	return map[string]any{
 		"keep_n":              settings.KeepN,
 		"recency_hours":       settings.RecencyHours,
+		"branch_keep_n":       settings.BranchKeepN,
+		"branch_ttl_days":     settings.BranchTTLDays,
 		"deleted_branch_days": settings.DeletedBranchDays,
 		// The background sweeper is deploy-level config the dashboard cannot change.
 		"sweeper_enabled": s.conf().RetentionInterval > 0,
@@ -192,6 +209,12 @@ func reportJSON(rep retention.Report) map[string]any {
 		"blobs_retained":    rep.BlobsRetained,
 		"reclaimable_bytes": rep.ReclaimableBytes,
 		"releases":          releases,
+		"branch_sync": map[string]any{
+			"repos":          rep.BranchSync.Repos,
+			"marked_deleted": rep.BranchSync.MarkedDeleted,
+			"cleared":        rep.BranchSync.Cleared,
+			"errors":         rep.BranchSync.Errors,
+		},
 	}
 }
 
