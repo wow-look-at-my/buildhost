@@ -166,6 +166,9 @@ func TestServeFormula_CreateServiceFlag(t *testing.T) {
 	assert.Contains(t, body, "service do")
 	assert.Contains(t, body, "run [opt_bin/\"myapp\"]")
 	assert.Contains(t, body, "keep_alive successful_exit: false")
+
+	require.NoError(t, d.SetProjectServiceArgs(ctx, proj.ID, []string{"serve", "--config", "/a b"}))
+	assert.Contains(t, serveBody(), `run [opt_bin/"myapp", "serve", "--config", "/a b"]`)
 }
 
 func TestServeFormula_EmitsAllSupportedPlatforms(t *testing.T) {
