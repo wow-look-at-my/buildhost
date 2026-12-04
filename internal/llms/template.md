@@ -170,7 +170,9 @@ To set it up by hand instead, see the README. APT reads the armored key at __APT
 
 For a slash-namespaced project the repository URL keeps the slash, but the Debian package name folds `/` and `_` to `-` (for example, `myrepo/server` is served at `__APT_URL__/myrepo/server` and installs as `myrepo-server`).
 
-A `create_service` project's generated deb also ships a systemd user unit at `/usr/lib/systemd/user/<pkg>.service`. That unit is crash-only start. It is bound to the graphical session. The package auto-enables it at install. It starts at each user's next graphical login. A removal disables it again. The unit runs `/usr/bin/<pkg>` with the project's `service_args`, for example `["serve"]`. Each argument is one quoted word on the `ExecStart` line.
+A `create_service` project's generated deb also ships a systemd user unit at `/usr/lib/systemd/user/<pkg>.service`. That unit is crash-only start. It is bound to the graphical session. The package auto-enables it at install. It starts at each user's next graphical login. A removal disables it again.
+
+The unit runs `/usr/bin/<pkg>` with the project's `service_args`, for example `["serve"]`. Each argument is one quoted word on the `ExecStart` line.
 
 A pre-built `.deb` artifact uploaded as `kind=archive` is served byte-same. Nothing is ever injected into it.
 
