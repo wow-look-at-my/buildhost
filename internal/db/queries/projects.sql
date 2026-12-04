@@ -28,6 +28,9 @@ UPDATE projects SET create_service = ?, updated_at = CURRENT_TIMESTAMP WHERE id 
 -- name: SetProjectAptDepends :exec
 UPDATE projects SET apt_depends = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?;
 
+-- name: SetProjectServiceArgs :exec
+UPDATE projects SET service_args = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?;
+
 -- name: SetProjectDepends :exec
 UPDATE projects SET depends = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?;
 
