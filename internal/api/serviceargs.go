@@ -23,7 +23,7 @@ func validServiceArgs(w http.ResponseWriter, args *[]string) bool {
 
 // applyServiceArgs stores a declared service_args list. It writes the response and returns false on a failure.
 func (h *Handler) applyServiceArgs(w http.ResponseWriter, r *http.Request, project *db.Project, args *[]string) bool {
-	if args == nil || slices.Equal(*args, project.ServiceArgs) {
+	if args == nil || slices.Equal(*args, []string(project.ServiceArgs)) {
 		return true
 	}
 	if err := h.DB.SetProjectServiceArgs(r.Context(), project.ID, *args); err != nil {
