@@ -29,6 +29,17 @@ func (h *Handler) debDigest(ctx context.Context, project *db.Project, release *d
 		return 0, "", err
 	}
 
+	// Concurrent index requests share one generation.
+	key := fmt.Sprintf("%d\x00%s\x00%s", a.ID, cacheFormat, fp)
+	res := h.digests.Do(key, func() digestResult {
+		size, sum, err := h.generateDebDigest(context.WithoutCancel(ctx), project, release, a, baseURL, cacheFormat, fp)
+		return digestResult{size: size, sum: sum, err: err}
+	})
+	return res.size, res.sum, res.err
+}
+
+// generateDebDigest builds the deb, hashes it and stores the digest.
+func (h *Handler) generateDebDigest(ctx context.Context, project *db.Project, release *db.Release, a *db.PlatformArtifact, baseURL, cacheFormat, fp string) (int64, string, error) {
 	out, err := h.Gen.GenerateForPlatform(ctx, repackage.FormatDeb, *project, *release, *a, baseURL)
 	if err != nil {
 		return 0, "", err
@@ -39,7 +50,7 @@ func (h *Handler) debDigest(ctx context.Context, project *db.Project, release *d
 	if err != nil {
 		return 0, "", err
 	}
-	sum = fmt.Sprintf("%x", hsh.Sum(nil))
+	sum := fmt.Sprintf("%x", hsh.Sum(nil))
 
 	// Best-effort cache fill: the digest above is already correct for this
 	metaJSON, merr := json.Marshal(debMetadata{Inputs: fp})
@@ -73,7 +84,7 @@ func debDigestFingerprint(project *db.Project, a *db.Artifact) string {
 	withService := project.CreateService && a.Kind == db.KindBinary
 	hsh := sha256.New()
 	// repackage.TransformVersion is part of the fingerprint because the deb's payload is the artifact AFTER download-time transformation.
-	inputs := []string{project.Name, project.Description, project.Homepage, fmt.Sprintf("service=%t", withService), repackage.TransformVersion}
+	inputs := []string{project.Name, project.Description, project.Homepage, fmt.Sprintf("service=%t", withService), repackage.TransformVersion, repackage.DebLayoutVersion}
 	// Only a set value joins the inputs, so a project with no Depends keeps its cached digest.
 	if project.AptDepends != "" {
 		inputs = append(inputs, "depends="+project.AptDepends)

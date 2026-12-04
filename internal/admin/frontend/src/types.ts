@@ -15,6 +15,19 @@ export interface SidebarData {
     disk_used: string;
     disk_total: string;
     problems: string[];
+    package_failures: PackageFailure[];
+}
+
+// PackageFailure is a package an index left out because it failed to build.
+export interface PackageFailure {
+    index: string;
+    project: string;
+    target?: string;
+    version: string;
+    error: string;
+    since: string;
+    last: string;
+    count: number;
 }
 
 export interface DashboardStats {
@@ -303,12 +316,17 @@ export interface RetentionBranch {
     project_name: string;
     github_repo: string;
     branch: string;
-    state: "deleted" | "present" | "default" | "unknown";
+    state: "deleted" | "absent" | "unverified" | "present" | "default" | "unknown";
     error: string;
     releases: number;
+    // RFC 3339 times, empty for a branch that is not gone.
+    absent_since: string;
+    delete_after: string;
 }
 
 export interface DeletedBranchesReport extends RetentionPreview {
+    // Zero means the pass is off.
+    deleted_branch_days: number;
     enforced: boolean;
     branches: RetentionBranch[];
 }
@@ -318,6 +336,7 @@ export interface RetentionData {
     recency_hours: number;
     branch_keep_n: number;
     branch_ttl_days: number;
+    deleted_branch_days: number;
     sweeper_enabled: boolean;
     sweeper_enforce: boolean;
     preview: RetentionPreview;
@@ -409,15 +428,22 @@ export interface SettingRow {
     default: string;
     description: string;
     env_only: boolean;
-    live: boolean;
     value: string;
     set: boolean;
     source: "dashboard" | "environment" | "default";
-    restart_pending: boolean;
     /** SHA-256 fingerprint of a stored key, as GitHub shows it. */
     fingerprint?: string;
     /** Why a stored value cannot work. */
     problem?: string;
+}
+
+/** The check of one value (admin POST /api/settings/{name}/validate). Nothing is stored. */
+export interface SettingCheck {
+    ok: boolean;
+    /** Why a save of this value is refused. */
+    error?: string;
+    /** What does not work yet after a save of this value. */
+    warning?: string;
 }
 
 export interface SettingsData {

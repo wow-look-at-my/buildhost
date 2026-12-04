@@ -21,7 +21,8 @@ func TestClientIP(t *testing.T) {
 	}{
 		{"direct peer, port stripped", "203.0.113.9:54321", "", "203.0.113.9"},
 		{"single forwarded hop", "10.0.0.1:5000", "198.51.100.7", "198.51.100.7"},
-		{"forwarded chain uses client hop", "10.0.0.1:5000", "198.51.100.7, 10.0.0.1, 10.0.0.2", "198.51.100.7"},
+		{"the client is the entry the outer trusted proxy appended", "10.0.0.1:5000", "198.51.100.7, 10.0.0.1", "198.51.100.7"},
+		{"an entry left of the trusted ones is the client's own text", "10.0.0.1:5000", "6.6.6.6, 198.51.100.7, 10.0.0.1", "198.51.100.7"},
 		{"forwarded value is trimmed", "10.0.0.1:5000", "  198.51.100.7  ", "198.51.100.7"},
 		{"unparseable peer falls back verbatim", "unixsocket", "", "unixsocket"},
 	}

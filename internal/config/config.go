@@ -40,7 +40,12 @@ func UploadSessionTTL() time.Duration {
 // envDuration parses a Go duration (e.g. "1h", "30m", "720h") from an env var,
 // falling back to def on empty or invalid input.
 func envDuration(name string, def time.Duration) time.Duration {
-	v := strings.TrimSpace(Getenv(name))
+	return durationOr(Getenv(name), def)
+}
+
+// durationOr parses v as a Go duration. It returns def for an empty or invalid v.
+func durationOr(v string, def time.Duration) time.Duration {
+	v = strings.TrimSpace(v)
 	if v == "" {
 		return def
 	}
@@ -97,6 +102,9 @@ func ParseByteSize(s string) (int64, error) {
 	return n * mult, nil
 }
 
+// MaxRetentionDeletedBranchDays is the largest deleted-branch window, in days.
+const MaxRetentionDeletedBranchDays = 36500
+
 type Config struct {
 	ListenAddr          string
 	AdminListenAddr     string
@@ -132,6 +140,8 @@ type Config struct {
 	RetentionInterval     time.Duration
 	RetentionRecencyGuard time.Duration // never evict releases newer than this
 	RetentionEnforce      bool          // actually delete; false = report-only
+	// RetentionDeletedBranchDays seeds the stored deleted-branch window, in days; the dashboard owns the value after that.
+	RetentionDeletedBranchDays int
 
 	// Run files: how long a run's files outlive the run, and the free disk share below which ended runs go sooner.
 	RunFilesKeep           time.Duration
@@ -141,11 +151,33 @@ type Config struct {
 	CacheKeep           time.Duration
 	CacheMinFreePercent float64
 
+	// TempDir is the scratch root for request-path temp files. Empty means the buildhost directory under TMPDIR.
+	TempDir string
+
+	// PackWait is how long a download waits for the packer. PackTimeout stops one pack.
+	PackWait        time.Duration
+	PackTimeout     time.Duration
+	PackConcurrency int
+
+	// TrustedProxyHops is how many proxies in front of the server append to X-Forwarded-For.
+	TrustedProxyHops int
+
+	// Download-time transfer encoding.
+	RecompressCacheLimit int64
+	RecompressEntryLimit int
+	RecompressTTL        time.Duration
+	ScratchAge           time.Duration
+
+	// RecompressPerIP is how many on-the-fly recompressions one client IP may start per RecompressWindow.
+	RecompressPerIP       int
+	RecompressWindow      time.Duration
+	RecompressLoadCeiling float64
+
 	// Registry mirror: how long a blob nothing reads is kept.
 	MirrorKeep           time.Duration
 	MirrorMinFreePercent float64
 
-	janitorErr error
+	settingsErr error
 }
 
 // resolvePEM returns PEM contents from a config value that is either the PEM
@@ -194,7 +226,7 @@ func (c Config) Validate() error {
 			"\"example.com\"), or to \"" + PrimaryDomainAny + "\" to serve every " +
 			"Host (the historical host-agnostic behavior)")
 	}
-	return c.janitorErr
+	return c.settingsErr
 }
 
 // GitHubAppProblem says why the GitHub App credential cannot work, or returns "".
@@ -219,26 +251,81 @@ func (c Config) HasGitHubApp() bool {
 	return c.GitHubAppID != "" && c.GitHubAppProblem() == ""
 }
 
-// loadJanitors reads the run file and cache settings. A value that is set and
-// does not parse is an error for Validate, not a quiet return to the default.
-func (c *Config) loadJanitors() {
+// loadSettings reads the run file, cache and download-transform settings. A
+// value that is set and does not parse is an error for Validate, not a quiet
+// return to the default.
+func (c *Config) loadSettings(get func(string) string) {
 	for _, err := range []error{
-		strictDuration("BUILDHOST_RUN_FILES_KEEP", "24h", &c.RunFilesKeep),
-		strictPercent("BUILDHOST_RUN_FILES_MIN_FREE_PERCENT", &c.RunFilesMinFreePercent),
-		strictDuration("BUILDHOST_CACHE_KEEP", "168h", &c.CacheKeep),
-		strictPercent("BUILDHOST_CACHE_MIN_FREE_PERCENT", &c.CacheMinFreePercent),
-		strictDuration("BUILDHOST_MIRROR_KEEP", "168h", &c.MirrorKeep),
-		strictPercent("BUILDHOST_MIRROR_MIN_FREE_PERCENT", &c.MirrorMinFreePercent),
+		strictDuration(get, "BUILDHOST_RUN_FILES_KEEP", "24h", &c.RunFilesKeep),
+		strictPercent(get, "BUILDHOST_RUN_FILES_MIN_FREE_PERCENT", &c.RunFilesMinFreePercent),
+		strictDuration(get, "BUILDHOST_CACHE_KEEP", "168h", &c.CacheKeep),
+		strictPercent(get, "BUILDHOST_CACHE_MIN_FREE_PERCENT", &c.CacheMinFreePercent),
+		strictBytes(get, "BUILDHOST_RECOMPRESS_CACHE_SIZE", &c.RecompressCacheLimit),
+		strictInt(get, "BUILDHOST_RECOMPRESS_CACHE_ENTRIES", &c.RecompressEntryLimit),
+		strictDuration(get, "BUILDHOST_RECOMPRESS_CACHE_KEEP", "168h", &c.RecompressTTL),
+		strictDuration(get, "BUILDHOST_TEMP_STALE_AGE", "1h", &c.ScratchAge),
+		strictInt(get, "BUILDHOST_RECOMPRESS_PER_IP", &c.RecompressPerIP),
+		strictDuration(get, "BUILDHOST_RECOMPRESS_WINDOW", "1m", &c.RecompressWindow),
+		strictFloat(get, "BUILDHOST_RECOMPRESS_LOAD_CEILING", &c.RecompressLoadCeiling),
+		strictDuration(get, "BUILDHOST_PACK_WAIT", "30s", &c.PackWait),
+		strictDuration(get, "BUILDHOST_PACK_TIMEOUT", "10m", &c.PackTimeout),
+		strictInt(get, "BUILDHOST_PACK_CONCURRENCY", &c.PackConcurrency),
+		strictInt(get, "BUILDHOST_TRUSTED_PROXY_HOPS", &c.TrustedProxyHops),
+		strictDuration(get, "BUILDHOST_MIRROR_KEEP", "168h", &c.MirrorKeep),
+		strictPercent(get, "BUILDHOST_MIRROR_MIN_FREE_PERCENT", &c.MirrorMinFreePercent),
 	} {
-		if err != nil && c.janitorErr == nil {
-			c.janitorErr = err
+		if err != nil && c.settingsErr == nil {
+			c.settingsErr = err
 		}
 	}
 }
 
+// strictBytes sets dst from a byte-size variable (a plain integer or a K/M/G/T
+// suffix) when it is set.
+func strictBytes(get func(string) string, name string, dst *int64) error {
+	v := strings.TrimSpace(get(name))
+	if v == "" {
+		return nil
+	}
+	n, err := ParseByteSize(v)
+	if err != nil || n <= 0 {
+		return fmt.Errorf("%s=%q: want a positive byte size, such as 512M", name, v)
+	}
+	*dst = n
+	return nil
+}
+
+// strictInt sets dst from the variable name when it is set.
+func strictInt(get func(string) string, name string, dst *int) error {
+	v := strings.TrimSpace(get(name))
+	if v == "" {
+		return nil
+	}
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 0 {
+		return fmt.Errorf("%s=%q: want a non-negative integer", name, v)
+	}
+	*dst = n
+	return nil
+}
+
+// strictFloat sets dst from the variable name when it is set.
+func strictFloat(get func(string) string, name string, dst *float64) error {
+	v := strings.TrimSpace(get(name))
+	if v == "" {
+		return nil
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil || f < 0 {
+		return fmt.Errorf("%s=%q: want a non-negative number, such as 1.0", name, v)
+	}
+	*dst = f
+	return nil
+}
+
 // strictDuration sets dst from the variable name when it is set.
-func strictDuration(name, example string, dst *time.Duration) error {
-	v := strings.TrimSpace(Getenv(name))
+func strictDuration(get func(string) string, name, example string, dst *time.Duration) error {
+	v := strings.TrimSpace(get(name))
 	if v == "" {
 		return nil
 	}
@@ -251,8 +338,8 @@ func strictDuration(name, example string, dst *time.Duration) error {
 }
 
 // strictPercent sets dst from the variable name when it is set.
-func strictPercent(name string, dst *float64) error {
-	v := strings.TrimSpace(Getenv(name))
+func strictPercent(get func(string) string, name string, dst *float64) error {
+	v := strings.TrimSpace(get(name))
 	if v == "" {
 		return nil
 	}
@@ -264,7 +351,14 @@ func strictPercent(name string, dst *float64) error {
 	return nil
 }
 
-func Load() Config {
+// Load reads the configuration from the dashboard values, then the environment.
+func Load() Config { return loadWith(LookupEnv) }
+
+func loadWith(lk func(name string) (string, bool)) Config {
+	get := func(name string) string {
+		v, _ := lk(name)
+		return v
+	}
 	c := Config{
 		ListenAddr:      ":8080",
 		AdminListenAddr: ":9090",
@@ -273,38 +367,53 @@ func Load() Config {
 		StorageCompress: true,
 		OIDCIssuers:     []string{"https://token.actions.githubusercontent.com"},
 
-		RetentionKeepN:        10,
-		RetentionBranchKeepN:  1,
-		RetentionBranchTTL:    7,
-		RetentionInterval:     0,
-		RetentionRecencyGuard: 24 * time.Hour,
-		RetentionEnforce:      false,
+		RetentionKeepN:             10,
+		RetentionBranchKeepN:       1,
+		RetentionBranchTTL:         7,
+		RetentionDeletedBranchDays: 30,
+		RetentionInterval:          0,
+		RetentionRecencyGuard:      24 * time.Hour,
+		RetentionEnforce:           false,
 
 		RunFilesKeep:           24 * time.Hour,
 		RunFilesMinFreePercent: 10,
 		CacheKeep:              7 * 24 * time.Hour,
 		CacheMinFreePercent:    15,
-		MirrorKeep:             7 * 24 * time.Hour,
-		MirrorMinFreePercent:   15,
+
+		RecompressCacheLimit:  512 << 20,
+		RecompressEntryLimit:  512,
+		RecompressTTL:         7 * 24 * time.Hour,
+		ScratchAge:            time.Hour,
+		RecompressPerIP:       20,
+		RecompressWindow:      time.Minute,
+		RecompressLoadCeiling: 1,
+		PackWait:              30 * time.Second,
+		PackTimeout:           10 * time.Minute,
+		PackConcurrency:       2,
+		TrustedProxyHops:      2,
+
+		MirrorKeep:           7 * 24 * time.Hour,
+		MirrorMinFreePercent: 15,
 	}
-	c.loadJanitors()
-	if v := Getenv("BUILDHOST_LISTEN_ADDR"); v != "" {
+	c.loadSettings(get)
+	c.TempDir = strings.TrimSpace(get("BUILDHOST_TEMP_DIR"))
+	if v := get("BUILDHOST_LISTEN_ADDR"); v != "" {
 		c.ListenAddr = v
 	}
-	if v := Getenv("BUILDHOST_DATA_DIR"); v != "" {
+	if v := get("BUILDHOST_DATA_DIR"); v != "" {
 		c.DataDir = v
 	}
-	if v := Getenv("BUILDHOST_DB_PATH"); v != "" {
+	if v := get("BUILDHOST_DB_PATH"); v != "" {
 		c.DBPath = v
 	}
 	// Empty is a decision, not an absence: serve reads it as "no admin server".
-	if v, ok := LookupEnv("BUILDHOST_ADMIN_LISTEN_ADDR"); ok {
+	if v, ok := lk("BUILDHOST_ADMIN_LISTEN_ADDR"); ok {
 		c.AdminListenAddr = v
 	}
-	if v := Getenv("BUILDHOST_STORAGE_COMPRESS"); v == "false" || v == "0" {
+	if v := get("BUILDHOST_STORAGE_COMPRESS"); v == "false" || v == "0" {
 		c.StorageCompress = false
 	}
-	if v := Getenv("BUILDHOST_OIDC_ISSUERS"); v != "" {
+	if v := get("BUILDHOST_OIDC_ISSUERS"); v != "" {
 		c.OIDCIssuers = nil
 		for _, iss := range strings.Split(v, ",") {
 			if iss = strings.TrimSpace(iss); iss != "" {
@@ -312,14 +421,14 @@ func Load() Config {
 			}
 		}
 	}
-	if v := Getenv("BUILDHOST_OIDC_ORGS"); v != "" {
+	if v := get("BUILDHOST_OIDC_ORGS"); v != "" {
 		for _, org := range strings.Split(v, ",") {
 			if org = strings.TrimSpace(org); org != "" {
 				c.OIDCOrgs = append(c.OIDCOrgs, org)
 			}
 		}
 	}
-	if v := Getenv("BUILDHOST_OIDC_EVENTS"); v != "" {
+	if v := get("BUILDHOST_OIDC_EVENTS"); v != "" {
 		for _, ev := range strings.Split(v, ",") {
 			if ev = strings.TrimSpace(ev); ev != "" {
 				c.OIDCEvents = append(c.OIDCEvents, ev)
@@ -330,64 +439,70 @@ func Load() Config {
 		// workflow_dispatch is in the default set because GitHub only lets users
 		c.OIDCEvents = []string{"push", "pull_request", "workflow_dispatch"}
 	}
-	if v := Getenv("BUILDHOST_GITHUB_WEBHOOK_SECRET"); v != "" {
+	if v := get("BUILDHOST_GITHUB_WEBHOOK_SECRET"); v != "" {
 		c.GitHubWebhookSecret = v
 	}
-	if v := Getenv("BUILDHOST_GITHUB_CLIENT_ID"); v != "" {
+	if v := get("BUILDHOST_GITHUB_CLIENT_ID"); v != "" {
 		c.GitHubClientID = v
 	}
-	if v := Getenv("BUILDHOST_GITHUB_CLIENT_SECRET"); v != "" {
+	if v := get("BUILDHOST_GITHUB_CLIENT_SECRET"); v != "" {
 		c.GitHubClientSecret = v
 	}
-	if v := strings.TrimSpace(Getenv("BUILDHOST_GITHUB_TOKEN")); v != "" {
+	if v := strings.TrimSpace(get("BUILDHOST_GITHUB_TOKEN")); v != "" {
 		c.GitHubToken = v
 	}
-	if v := strings.TrimSpace(Getenv("BUILDHOST_GITHUB_APP_ID")); v != "" {
+	if v := strings.TrimSpace(get("BUILDHOST_GITHUB_APP_ID")); v != "" {
 		c.GitHubAppID = v
 	}
-	if v := strings.TrimSpace(Getenv("BUILDHOST_GITHUB_APP_PRIVATE_KEY")); v != "" {
+	if v := strings.TrimSpace(get("BUILDHOST_GITHUB_APP_PRIVATE_KEY")); v != "" {
 		c.GitHubAppPrivateKey = resolvePEM(v)
 	}
-	if v := strings.TrimSpace(Getenv("BUILDHOST_SECRET_SERVER_TOKEN")); v != "" {
+	if v := strings.TrimSpace(get("BUILDHOST_SECRET_SERVER_TOKEN")); v != "" {
 		c.SecretServerToken = v
 	}
-	if v := Getenv("BUILDHOST_OTEL_ENDPOINT"); v != "" {
+	if v := get("BUILDHOST_OTEL_ENDPOINT"); v != "" {
 		c.OTELEndpoint = v
 	}
-	if v := Getenv("BUILDHOST_SITE_FETCH_DOMAINS"); v != "" {
+	if v := get("BUILDHOST_SITE_FETCH_DOMAINS"); v != "" {
 		for _, d := range strings.Split(v, ",") {
 			if d = strings.TrimSpace(d); d != "" {
 				c.SiteFetchDomains = append(c.SiteFetchDomains, d)
 			}
 		}
 	}
-	if v := Getenv("BUILDHOST_SITE_DOMAIN"); v != "" {
+	if v := get("BUILDHOST_SITE_DOMAIN"); v != "" {
 		c.SiteDomain = normalizeDomain(v)
 	}
-	if v := Getenv("BUILDHOST_PRIMARY_DOMAIN"); v != "" {
+	if v := get("BUILDHOST_PRIMARY_DOMAIN"); v != "" {
 		c.PrimaryDomain = normalizeDomain(v)
 	}
-	if v := Getenv("BUILDHOST_RETENTION_KEEP_N"); v != "" {
+	if v := get("BUILDHOST_RETENTION_KEEP_N"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 			c.RetentionKeepN = n
 		}
 	}
-	if v := Getenv("BUILDHOST_RETENTION_BRANCH_KEEP_N"); v != "" {
+	if v := get("BUILDHOST_RETENTION_BRANCH_KEEP_N"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 			c.RetentionBranchKeepN = n
 		}
 	}
-	if v := Getenv("BUILDHOST_RETENTION_BRANCH_TTL_DAYS"); v != "" {
+	if v := get("BUILDHOST_RETENTION_BRANCH_TTL_DAYS"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 			c.RetentionBranchTTL = n
 		}
 	}
-	c.RetentionInterval = envDuration("BUILDHOST_RETENTION_INTERVAL", c.RetentionInterval)
-	c.RetentionRecencyGuard = envDuration("BUILDHOST_RETENTION_RECENCY_GUARD", c.RetentionRecencyGuard)
-	if v := Getenv("BUILDHOST_RETENTION_ENFORCE"); v == "true" || v == "1" {
+	if v := get("BUILDHOST_RETENTION_DELETED_BRANCH_DAYS"); v != "" {
+		// The Retention page has the same bound. A larger value overflows the window to a short one.
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 && n <= MaxRetentionDeletedBranchDays {
+			c.RetentionDeletedBranchDays = n
+		}
+	}
+	c.RetentionInterval = durationOr(get("BUILDHOST_RETENTION_INTERVAL"), c.RetentionInterval)
+	c.RetentionRecencyGuard = durationOr(get("BUILDHOST_RETENTION_RECENCY_GUARD"), c.RetentionRecencyGuard)
+	if v := get("BUILDHOST_RETENTION_ENFORCE"); v == "true" || v == "1" {
 		c.RetentionEnforce = true
 	}
-	if v := Getenv("BUILDHOST_OTEL_ENDPOINT"); v != "" {
+	if v := get("BUILDHOST_OTEL_ENDPOINT"); v != "" {
 		c.OTELEndpoint = v
 	}
 	return c

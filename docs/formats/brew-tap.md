@@ -8,7 +8,7 @@
 
 A formula is also fetchable at `brew.{domain}/Formula/{project}.rb`, and at the legacy `brew.{domain}/{project}`. A tap formula FILENAME folds the slash namespace, so `tapFormulaName` turns `gcc/pgo` into `gcc-pgo.rb`. The formula routes therefore resolve a folded name back to its project when no project matches it literally. `Handler.parseRoute` does that.
 
-A literally named project always wins. Auth restricts a fold candidate.TokenCanReadProject`, which is the tap-membership rule. An anonymous probe of a private project's folded name therefore stays a 404, and never a 401 existence leak. `requireProject` still applies its normal auth to the resolved project.
+A literally named project always wins. `auth.TokenCanReadProject` restricts a fold candidate, which is the tap-membership rule. An anonymous probe of a private project's folded name therefore stays a 404, and never a 401 existence leak. `requireProject` still applies its normal auth to the resolved project.
 
 The `{project}.rb` pattern is ONE path segment. A slash-namespaced name therefore also gets `brew.{domain}/Formula/{path...}`. Without that route, `/Formula/gcc/pgo.rb` fell through to the legacy `/{project}` route. That route read the whole path as a project name, and answered "project not found".
 
@@ -28,7 +28,11 @@ The route then serves a tap scoped to the credential. That tap holds every publi
 
 A credentialed request to plain `/tap.git` is likewise served in place, rather than redirected. A redirect drops the credential mid-flight.
 
-A private formula carries `repackage.BrewPrivateStrategy` inline, guarded by `unless defined?`. `brew extract` copies a formula into a tap that has no `lib/`. The formula cannot require a file from this tap. It downloads `using: BuildhostCurlDownloadStrategy`. That strategy sends `Authorization: Bearer $HOMEBREW_BUILDHOST_TOKEN`. The `HOMEBREW_` prefix is mandatory, because Homebrew scrubs every other env var before formula code runs.
+A private formula carries `repackage.BrewPrivateStrategy` inline, guarded by `unless defined?`. `brew extract` copies a formula into a tap that has no `lib/`. The formula cannot require a file from this tap. It downloads `using: BuildhostCurlDownloadStrategy` (`internal/repackage/brew-private-strategy.rb`). That strategy sends `Authorization: Bearer $HOMEBREW_BUILDHOST_TOKEN` when the variable is set. Otherwise it sends the `Authorization` header git sends to the authenticated tap, from `git config --get-urlmatch http.extraHeader <brew URL>/private/tap.git`.
+
+That is the header the documented flow stores, so one credential serves the tap and the downloads. The tap URL is the download URL's host with `dl.` turned to `brew.`. With neither, the fetch fails and names both ways.
+
+Homebrew's `bin/brew` passes a formula only `HOME`, `PATH`, a few terminal and proxy variables, and every `HOMEBREW_` variable. `git config` therefore finds `~/.gitconfig`, but not a git config that `XDG_CONFIG_HOME` or `GIT_CONFIG_GLOBAL` moved elsewhere. A user whose config lives there exports `HOMEBREW_BUILDHOST_TOKEN` instead. The download runs in the main brew process, before the build sandbox, so the sandbox does not hide the config. `TestBrewPrivateStrategy_*` runs the strategy in Ruby against a git config. The `homebrew-private` e2e suite runs the documented flow with no `HOMEBREW_BUILDHOST_TOKEN`.
 
 The tap itself never embeds a token. The authenticated dl redirect completes the chain with its signed-token Location.
 
@@ -58,9 +62,9 @@ The class name is `repackage.BrewVersionedClassName`, a port of Homebrew's `Form
 
 ## Formula codegen must always emit valid, loadable Ruby
 
-The class name comes from `repackage.BrewClassName`. It mirrors Homebrew's own filename-to-class derivation in `Formulary.class_s`. There `-`, `_` and `.` separate, and buildhost's folded `/` separates too. The next character is upcased, so `go1.2.3` becomes `Go123`.
+The class name comes from `repackage.BrewClassName`. It mirrors Homebrew's own filename-to-class derivation in `Formulary.class_s`. The next character is upcased, so `go1.2.3` becomes `Go123`.
 
-Repa excluds a digit-leading project nameckage.BrewEligibleProjectName`. A formula endpoint answers 404 for it, and the tap skips it. `class 7zip < Formula` is a Ruby syntax error. No substitute class satisfies brew's loader either, because `Formulary.class_s("7zip")` returns `"7zip"`, which is not a legal constant. Both facts were measured against Homebrew 6.0.9.
+`repackage.BrewEligibleProjectName` excluds a digit-leading project name. A formula endpoint answers 404 for it, and the tap skips it. `class 7zip < Formula` is a Ruby syntax error. No substitute class satisfies brew's loader either, because `Formulary.class_s("7zip")` returns `"7zip"`, which is not a legal constant. Both facts were measured against Homebrew 6.0.9.
 
 **Every formula carries a TOP-LEVEL `url` and `sha256`.** That is the canonical resource, which is linux/intel when present, and otherwise the first in stable (OS, Arch) order. `repackage.brewCanonicalResource` picks it. The per-platform `on_<os>` and `on_<arch>` stanzas come in addition.
 
@@ -80,7 +84,7 @@ That follows the default_branch reassertion precedent. An operator can also flip
 
 Only a BOOL crosses the wire either way. No publisher-controlled Ruby can therefore enter the template.
 
-A flagged binary-kind project's formula gains a `service do` block. It carries `run [opt_bin/"<InstallName>"]`, and the opt path survives an upgrade. It carries `keep_alive successful_exit: false`, which is launchd's `KeepAlive {SuccessfulExit: false}`, and means CRASH-ONLY start. A plain `keep_alive true` respawns a deliberately-exiting app about every few seconds, such as a single-instance exit-0 handoff. It carries `log_path` and `error_log_path` under `var/"log/"`, and brew services mkpaths the log parents itself before load, through `Service#path_dirs`. It carries `process_type :interactive`.
+A flagged binary-kind project's formula gains a `service do` block. It carries `run [opt_bin/"<InstallName>"]`, and the opt path survives an upgrade. It carries `keep_alive successful_exit: false`, which is launchd's `KeepAlive {SuccessfulExit: false}`, and means CRASH-ONLY restart. A plain `keep_alive true` respawns a deliberately-exiting app about every few seconds, such as a single-instance exit-0 handoff. It carries `log_path` and `error_log_path` under `var/"log/"`, and brew services mkpaths the log parents itself before load, through `Service#path_dirs`. It carries `process_type :interactive`.
 
 ONE `brew services start <tap>/<project>` then manages the binary as a login service. On macOS that is a user LaunchAgent in the gui domain. An upgrade keeps it running, through opt_bin.
 
@@ -118,7 +122,7 @@ The tap itself is served from a **persistent, append-only, per-lineage git histo
 
 There is one lineage per **(request-derived base URL, credential scope)** key. The base URL is part of the key because a tap must never be served with another host's URLs baked in. The credential scope is part of it because tap contents depend on what the credential may read. `tapScopeKey` computes that scope, as anon, a DB-token ID, or an OIDC subject plus namespace. One scope's lineage can therefore never be handed to another.
 
-Each lineage is a bare dumb-HTTP layout, with loose `objects/`, `refs/heads/main`, `info/refs` and `HEAD`. Mmap through an `os.R servs itoot`. That is the storage-layer pattern, with no heap buffering and no path escape.
+Mmap through an `os.R servs itoot`. That is the storage-layer pattern, with no heap buffering and no path escape.
 
 **A ref only ever fast-forwards.** A rebuild reads the persisted tip. It REUSES that tip when the new content's tree is unchanged. As a result, a periodic rebuild adds no growth. The commit sha is deterministic, from zero timestamps, a fixed identity, and content. A rebuild otherwise appends a commit with `parent <tip>`.
 
@@ -126,19 +130,37 @@ Temp file and rename writes objects. A reader therefore never sees a ref that na
 
 This is what keeps Homebrew's updater working. `brew update` runs `git fetch --force` and `git rebase origin/main` per tap. The old throwaway-snapshot design minted an unrelated PARENTLESS root per build. That wedged every client mid-rebase, in add/add conflicts, after every publish. An already-wedged clone recovers once, with `brew update-reset`. Append-only objects also fix the dumb-HTTP consistency race.
 
-A publish mid-`brew update` can no longer orphan a ref a client already fetched.
-
-The in-memory layer, in `tapcache.go`, is now a rebuild-rate gate plus an open `os.Root` cache. It allows at most one content re-check per `tapCacheTTL`, many seconds, per lineage. TapC caps the mapacheMaxEntries`, and eviction closes file descriptors only. As a result, the history stays.
+The in-memory layer, in `tapcache.go`, is now a rebuild-rate gate plus an open `os.Root` cache. It allows at most one content re-check per `tapCacheTTL`, many seconds, per lineage. It sweeps an expired entry on access. `tapCacheMaxEntries` caps the map, and eviction closes file descriptors only. As a result, the history stays.
 
 A re-check renders every visible project's formula and every past release's history formula. It costs seconds on a busy registry. It runs off the request path. `awaitTapLineage` starts at most one refresh per lineage directory (`Handler.tapRefreshes`), detached from the request's cancellation and outside `tapMu`. A lineage with no tip yet waits for that refresh. A lineage with a tip waits at most `tapRefreshWait`, then serves the tip it already has, and the next request gets the new one.
 
 Only a slow refresh serves the tip.
 
+One project never holds the others back. A project whose latest formula fails to render keeps the formula the lineage's tip already holds for its path (`tipFile`, `tapkeep.go`). A project with none is left out. The failure is logged at error level with the project. The version and the error, and the admin dashboard's banner names it (`internal/pkgfail`) until the project renders again. A past release that fails to render is left out of the history and logged.
+
+`TestTapRefresh_ABrokenProjectHoldsNoOtherBack` guards it.
+
+A refresh never builds a digest. It renders each latest formula from cached digests (`formulaTap`). A project whose latest release has no digest yet gets a latest-digest job (`latest.go`), and the refresh waits at most `tapDigestWait` for those jobs. A digest that lands in that time is in this refresh. A slower one keeps its project's last formula, and every other project advances at once. When the job lands it marks the live lineages stale, so the next request names the new release.
+
+A publish starts that job itself. `repackage.OnPublish` runs `releasePublished` when a release becomes its project's latest. The digest is then built before a tap request asks for it, and the first `brew update` after a publish names the new release. `TestTapRefresh_APublishBuildsTheDigestBeforeAnyTapRequest` guards it.
+
+One project that publishes a large artifact every minute therefore never holds another project back. `TestTapRefresh_ASlowDigestHoldsNoOtherProjectBack` guards it.
+
+There is one job per project. A newer release supersedes the release its job builds: the job cancels the build in progress. The job starts on the newest one. A project that publishes faster than its digest builds still lands on its newest release rather than working through a queue. At most `latestDigestSlots` jobs build at once. A slow project holds one slot and the next project builds in another.
+
+A job that fails is logged and shown on the admin dashboard. The next refresh starts it again. `TestTapRefresh_ANewerReleaseSupersedesAnUnfinishedDigest` guards it. The history never queues a project's latest release on the background filler, because the job owns it.
+
+The tar.gz names no platform: its entry is the project name, so every platform slot of an APE has the same bytes. One build serves every slot. It writes the slot's row and the artifact's unsuffixed `tar.gz` row, and a slot with no row of its own reads the unsuffixed one. `TestTapRefresh_AnAPEIsHashedOnceForAllItsPlatforms` guards it. Concurrent builds of one artifact for the filler and the single-formula route share one generation (`internal/flight`).
+
+When the filler drains, it marks every live lineage stale rather than dropping it, so the next request refreshes. The entry keeps the error of its last refresh: a lineage whose refresh fails keeps answering that error. This happens while the next refresh runs, and never falls back to its old tip in silence. `TestTapLineage_StaleMarkKeepsTheLastError` guards it.
+
+The tip commit's date is the epoch on purpose. Every commit carries a zero timestamp, so its sha depends only on its content.
+
 A failed refresh is an `errTapBuild` 500 for every request that waits on it. Every later request gets the same 500 until the next refresh succeeds, one `tapCacheTTL` later. `TestTapRefresh_FailureWithTipIsAnError` and `TestTapRefresh_FailureWithoutTipIsAnError` guard it. `TestServeUploadPack_FlushesBeforePackAssembly` guards the early flush. A refresh that once ran inside the request, under the global mutex, took longer than the CDN's origin timeout, and `brew update` failed with a 524.
 
 `TestTapRefresh_SlowRefreshServesPersistedTip` guards it.
 
-TapH caps the DISK storeistoryMaxLineages`. It evicts a whole lineage, LRU by directory mtime. A junk Host header or a deleted token is therefore unable to grow it without bound. `resetTapCache`, which runs from OnReady, deliberately does NOT remove the history root. It sweeps only a crash orphan, meaning a temp file, and the legacy `{TmpDir}/brew-tap` snapshot root. The cost is a handful of new small objects per content-changing publish per lineage.
+`tapHistoryMaxLineages` caps the DISK store. It evicts a whole lineage, LRU by directory mtime. A junk Host header or a deleted token is therefore unable to grow it without bound. `resetTapCache`, which runs from OnReady, deliberately does NOT remove the history root. It sweeps only a crash orphan, meaning a temp file, and the legacy `{TmpDir}/brew-tap` snapshot root. The cost is a handful of new small objects per content-changing publish per lineage.
 
 ## Smart-HTTP serving
 

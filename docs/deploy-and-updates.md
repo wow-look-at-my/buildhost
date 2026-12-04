@@ -79,13 +79,15 @@ The shipped binary is an Actually Portable Executable. The image therefore also 
 
 This is not cosmetic. A rolling updater creates the new container from the *old* container's config. That config carries the entrypoint resolved from the image the old container came from. A container that predates the APE carries `["buildhost"]`. A bare exec of an APE is ENOEXEC, which means exit 126, on a loop. The old container is never replaced, and its stale config is cloned onto every later image.
 
-Docker reports the failure against the entrypoint path. The message therefore names a file that is present.
-
 `dats/image-entrypoint.dats` guards the spelling. `go-toolchain` runs it sandboxed on every build. It reads the Dockerfile rather than starting a container, because a bare exec cannot be reproduced from a shell at all. When `execve` answers ENOEXEC the shell runs the file as a script instead. As a result, the broken form looks fine. It covers both spellings: the entrypoint must name the launcher.
 
 The shell must come from an image that ships a static busybox.
 
-`test/dats/image-entrypoints.dats` is the runtime half, and `container-healthcheck` runs it. It starts the built image once per entrypoint spelling an old container can carry. Those are the bare name on PATH, the absolute launcher path, and a shell in front of the path. It also asserts that nothing the image ships names an ELF interpreter, because the base image has no `/lib` to load one from.
+`test/dats/image-entrypoints.dats` is the runtime half, and `container-healthcheck` runs it. It starts the built image once per spelling an old container can carry: the bare name on PATH, the absolute launcher path. This is a shell in front of the path. It also asserts that nothing the image ships names an ELF interpreter, because the base image has no `/lib` to load one from.
+
+The shell must come from an image that ships a static busybox.
+
+`dats/image-entrypoint.dats` guards the spelling. `go-toolchain` runs it sandboxed on every build. It reads the Dockerfile rather than starting a container, because a bare exec cannot be reproduced from a shell at all. When `execve` answers ENOEXEC the shell runs the file as a script instead. As a result, the broken form looks fine.
 
 A bare exec IS reproducible. `docker run --entrypoint buildhost` on an image whose entrypoint path is the APE fails, and docker reports it against that path. It reproduces only where no APE binfmt handler is registered. The handler is host-wide, and containers inherit it. go-toolchain registers one on the runners it uses. With one registered, the kernel runs any APE through a shell. These assertions then cannot fail.
 
@@ -99,4 +101,12 @@ The admin dashboard on `:9090` has **no built-in authentication**. It must be pl
 
 Binary stripping needs no tools in the image. It is implemented natively in Go (`internal/strip/elf.go`). This is a fix for a real production defect. The image ships no binutils, so the previous shell-out implementation silently stripped NOTHING there. `container-healthcheck` now asserts against the built image that a published ELF comes back stripped. It also asserts that `fmt=symbols` serves the debug info, and that `?debug=1` returns the upload byte-for-byte.
 
-The server writes its own temporary files to `BUILDHOST_DATA_DIR/tmp`, not to `/tmp`. `/tmp` still has to be writable, because the APE trampoline unpacks itself there before the server starts. `read_only: true` therefore needs a `tmpfs: [/tmp]` beside it as well as the data volume.
+Packing is a separate program: the image ships the pinned UPX release at `/usr/local/lib/buildhost/upx`. The server runs it. UPX stays under its own GPL license because it is never linked into buildhost. `BUILDHOST_UPX` names a different packer. A host with none serves the stripped binary. The server reports the missing packer once at startup.
+
+The image carries the UPX license texts under `/usr/local/share/licenses/upx`, because it redistributes that program. `image-entrypoints.dats` asserts both.
+
+A download waits `BUILDHOST_PACK_WAIT` for the packer and no longer. Keep that below the proxy's read timeout. `deploy/nginx.conf` leaves nginx at its own default, which the default wait fits inside.
+
+The server writes its request-path scratch to its own `buildhost` directory under `TMPDIR` (`/tmp/buildhost` in the image), not to the data volume. That covers stripping, packing, repackaging, site archives and the cache of packed binaries and compressed responses. It is why a durable volume no longer grows with transient bytes. `/tmp` already has to be writable, because the APE trampoline unpacks itself there before the server starts. `read_only: true` therefore needs a `tmpfs: [/tmp]` beside it as well as the data volume, or `BUILDHOST_TEMP_DIR` pointed at one.
+
+Only durable state stays on the volume: the database, blobs, tap history, run files, the CI cache and the upload session spools under `BUILDHOST_DATA_DIR/tmp`. The startup janitor reclaims orphaned scratch there, including the multi-gigabyte backlog an earlier version left behind, and never touches the spools.

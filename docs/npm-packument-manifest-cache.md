@@ -2,9 +2,9 @@
 
 ## What the packument reflects (extracted verbatim from CLAUDE.md)
 
-A pre-built `kind=npm-package` artifact's packument **reflects the uploaded tarball's own `package.json` manifest**. It does not emit a bare `{name,version,dist}` stub. `npmManifestFields` reads `package/package.json` from the stored tarball. It surfaces `dependencies`, `optionalDependencies`, `peerDependencies`, `peerDependenciesMeta`, `bundle(d)Dependencies`, `bin`, `os`, `cpu` and `engines`. Without that, a package whose runtime depends on those fields publishes with an empty dependency graph and installs as an inert no-op. A launcher whose `optionalDependencies` are its per-platform binary packages is one such package. npm resolves against the packument, not the tarball.
+A pre-built `kind=npm-package` artifact's packument **reflects the uploaded tarball's own `package.json` manifest**. It does not emit a bare `{name,version,dist}` stub. `npmManifestFields` reads `package/package.json` from the stored tarball. Without that, a package whose runtime depends on those fields publishes with an empty dependency graph and installs as an inert no-op. A launcher whose `optionalDependencies` are its per-platform binary packages is one such package. npm resolves against the packument, not the tarball.
 
-`name`, `version` and `dist` stay buildhost-authoritative. A lifecycle `scripts` block is deliberately never surfaced, because serving a packument must not imply that install hooks run. An unreadable blob falls back to the minimal entry.
+A lifecycle `scripts` block is deliberately never surfaced, because serving a packument must not imply that install hooks run. An unreadable blob falls back to the minimal entry.
 
 ## The defect
 
@@ -29,10 +29,10 @@ Cache the extracted fields per artifact in `packaged_artifacts` under format `np
 - **`fields_version`** pins the extraction contract. Bump `npmManifestFieldsVersion` when `manifestPassthroughFields` changes. Every existing row then reads as a miss and refills in place. A packument can therefore never advertise a field set the server no longer produces.
 - **A verdict of "nothing to surface" is cached too.** A blob that is not a readable npm tarball caches an empty map. That covers a blob that is not gzip, one with no `package.json`, and one with bad JSON. The answer cannot change for a content-addressed blob. To re-derive it per request preserves the whole defect for exactly those packages. Only a failure to READ the blob is left uncached, such as a storage error or a cancelled context.
 
-Cold requests are bounded ways:
+Cold requests are bounded in a few ways:
 
 - **Blob grouping.** Storage is content-addressed. Releases that re-register unchanged bytes, through a hash-reference upload, therefore share a blob. It is decompressed once, and every sharing artifact gets its own cache row.
-- **Bounded concurrency** (`manifestFillConcurrency = 8`). Each fill streams one artifact through zstd+gzip, so memory stays bounded by the decoder windows. The work is CPU-bound: on a 4-core box multiple workers give ~3.2x. Raising the bound past the core count buys nothing but memory pressure.
+- **Bounded concurrency** (`manifestFillConcurrency = 8`). Each fill streams one artifact through zstd+gzip, so memory stays bounded by the decoder windows. The work is CPU-bound. On a 4-core box multiple workers give ~3.2x, and raising the bound past the core count buys nothing but memory pressure.
 - **A hard budget** (`manifestFillBudget = 20s`). Overrunning it returns `503` + `Retry-After: 5`, not a `200` whose version entries quietly lost their dependency graph. Fills already committed survive, so each retry has less to do and a cold project converges instead of failing forever.
 
 ## Measured

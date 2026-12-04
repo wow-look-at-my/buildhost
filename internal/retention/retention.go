@@ -19,7 +19,9 @@ type Config struct {
 	BranchKeepN  int
 	BranchTTL    time.Duration
 	RecencyGuard time.Duration
-	Enforce      bool
+	// DeletedBranchWindow is how long a branch must stay gone before the deleted-branch pass removes its builds. Zero turns the pass off.
+	DeletedBranchWindow time.Duration
+	Enforce             bool
 }
 
 // Policy resolves the config against now into the cutoffs the queries take.
@@ -57,11 +59,12 @@ func (r *Retention) WithRecordDeleter(d RecordDeleter) *Retention {
 // plus a runtime enforce decision -- the policy lives in the DB.
 func ConfigFromSettings(s db.RetentionSettings, enforce bool) Config {
 	return Config{
-		KeepN:        s.KeepN,
-		BranchKeepN:  s.BranchKeepN,
-		BranchTTL:    time.Duration(s.BranchTTLDays) * 24 * time.Hour,
-		RecencyGuard: time.Duration(s.RecencyHours) * time.Hour,
-		Enforce:      enforce,
+		KeepN:               s.KeepN,
+		BranchKeepN:         s.BranchKeepN,
+		BranchTTL:           time.Duration(s.BranchTTLDays) * 24 * time.Hour,
+		RecencyGuard:        time.Duration(s.RecencyHours) * time.Hour,
+		DeletedBranchWindow: time.Duration(s.DeletedBranchDays) * 24 * time.Hour,
+		Enforce:             enforce,
 	}
 }
 

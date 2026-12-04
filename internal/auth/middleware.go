@@ -90,7 +90,7 @@ func (m *Middleware) Authenticate(next http.Handler) http.Handler {
 			}
 		}
 		// Sign in with GitHub browser session.
-		if m.GitHub != nil {
+		if m.github() != nil {
 			if login, ghToken, ok := sessionFromRequest(r); ok {
 				ctx := WithUser(r.Context(), login)
 				ctx = WithGitHubToken(ctx, ghToken)
@@ -117,14 +117,15 @@ func RequireWrite(next http.HandlerFunc) http.HandlerFunc {
 // GitHub repo. allowed is false if not signed in, the project has no known
 // repo.
 func userCanReadProject(ctx context.Context, project *db.Project) (allowed, sessionTokenDead bool) {
-	if mw == nil || mw.GitHub == nil || project.GithubRepo == "" {
+	gh := githubAuth()
+	if gh == nil || project.GithubRepo == "" {
 		return false, false
 	}
 	login, ok := UserFrom(ctx)
 	if !ok {
 		return false, false
 	}
-	return mw.GitHub.canAccessRepo(ctx, login, GitHubTokenFrom(ctx), project.GithubRepo)
+	return gh.canAccessRepo(ctx, login, GitHubTokenFrom(ctx), project.GithubRepo)
 }
 
 // UserCanReadRepo reports whether the request's signed-in GitHub user may read
@@ -132,14 +133,15 @@ func userCanReadProject(ctx context.Context, project *db.Project) (allowed, sess
 //
 // userCanReadProject answers the same question for a buildhost project.
 func UserCanReadRepo(ctx context.Context, ownerRepo string) bool {
-	if mw == nil || mw.GitHub == nil || ownerRepo == "" {
+	gh := githubAuth()
+	if gh == nil || ownerRepo == "" {
 		return false
 	}
 	login, ok := UserFrom(ctx)
 	if !ok {
 		return false
 	}
-	allowed, _ := mw.GitHub.canAccessRepo(ctx, login, GitHubTokenFrom(ctx), ownerRepo)
+	allowed, _ := gh.canAccessRepo(ctx, login, GitHubTokenFrom(ctx), ownerRepo)
 	return allowed
 }
 
@@ -310,10 +312,10 @@ func requireProject(parse ParseFunc) func(http.Handler) http.Handler {
 				if repo := OIDCRepoFrom(r.Context()); repo.RepoPath != "" {
 					if repo.OwnerID != "" && repo.RepoID != "" {
 						if project.GithubOwnerID != "" || project.GithubRepoID != "" {
-							// Rename/resurrection guard. GitHub NAMES are reusable. Delete (or
+							// Rename/resurrection guard. GitHub NAMES are reusable -- delete (or
 							// rename) a repo and a stranger can re-register the name and mint
 							// valid OIDC tokens for the same "owner/repo". But the numeric IDs
-							// are not reusable. A token whose IDs disagree with the pin may not act on the
+							// are not. A token whose IDs disagree with the pin may not act on the
 							// project, read or write.
 							//
 							// The REPO id identifies the repository itself. It survives a rename

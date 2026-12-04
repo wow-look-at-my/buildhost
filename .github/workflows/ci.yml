@@ -82,7 +82,7 @@ jobs:
             if (after === before) throw new Error(`${file} names no remote buildhost-publish ref, so this step no longer retargets the publish`);
             fs.writeFileSync(file, after);
             fs.appendFileSync(path.join(env.GITHUB_WORKSPACE!, ".git", "info", "exclude"), ".go-toolchain/\n");
-      # No fetch-cacerts step: the CA bundle is a generate directive The org module proxy is gone, so modules come direct with sumdb off. go-toolchain publishes through this repo's publish action, so a release that action broke must not block its repair.
+      # No fetch-cacerts step: the CA bundle is a generate directive. The org module proxy is gone, so modules come direct with sumdb off. go-toolchain publishes through this repo's publish action, so a release that action broke must not block its repair.
       - uses: ./.go-toolchain
         env:
           GOPROXY: direct
@@ -321,7 +321,7 @@ jobs:
           git config --global url."https://x-access-token:${PRIVATE_ORG_REPO_READ}@github.com/wow-look-at-my/".insteadOf "https://github.com/wow-look-at-my/"
           .github/scripts/pin-org-deps.sh
       - name: Build the strip fixture
-        run: go build -o "${{ runner.temp }}/strip-fixture" ./test/e2e/testdata/netcheck
+        run: go build -o "${{ runner.temp }}/strip-fixture" ./test/e2e/testdata/marker
       - env:
           STRIP_FIXTURE: ${{ runner.temp }}/strip-fixture
         run: sh "${{ runner.temp }}/dats" --no-sandbox -v test test/dats/image-strips.dats
@@ -1208,8 +1208,12 @@ jobs:
         if: always()
         shell: bash
         run: |
-          if [ -f "${{ runner.temp }}/buildhost.pid" ]; then
-            kill "$(cat "${{ runner.temp }}/buildhost.pid")" || true
+          pid_file="${{ runner.temp }}/buildhost.pid"
+          if [ -f "$pid_file" ]; then
+            pid="$(cat "$pid_file")"
+            if kill -0 "$pid" 2>/dev/null; then
+              kill "$pid"
+            fi
           fi
 
   publish-ghcr:

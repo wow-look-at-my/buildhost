@@ -12,6 +12,7 @@ import type {
     GoproxyData,
     MergePlan,
     OIDCPolicy,
+    PackageFailure,
     Pages,
     Platform,
     ProjectData,
@@ -19,6 +20,7 @@ import type {
     RegistriesData,
     ReleaseData,
     DeletedBranchesReport,
+    RetentionBranch,
     RetentionData,
     RetentionInventory,
     RunFile,
@@ -31,6 +33,7 @@ import type {
     MirrorReleaseAssetRow,
     MirrorTagRow,
     ServiceURLs,
+    SettingCheck,
     SettingRow,
     SettingsData,
     SidebarData,
@@ -157,12 +160,17 @@ const NAV_GROUP_ICONS: Record<string, string> = {
     Proxy: '<svg viewBox="0 0 20 20" fill="currentColor" width="18" height="18"><path fill-rule="evenodd" d="M4 4a2 2 0 00-2 2v1h16V6a2 2 0 00-2-2H4zm14 5H2v5a2 2 0 002 2h12a2 2 0 002-2V9zM5 12a1 1 0 112 0 1 1 0 01-2 0zm4 0a1 1 0 112 0 1 1 0 01-2 0z" clip-rule="evenodd"/></svg>'
 };
 
-// renderBanner shows each setting that is set but cannot work, above every page.
-const renderBanner = function (problems: string[]): void {
+// renderBanner shows each setting that is set but cannot work, and each
+// package an index left out, above every page.
+const renderBanner = function (problems: string[], failures: PackageFailure[]): void {
     var el = document.getElementById("banner")!;
-    el.hidden = problems.length === 0;
+    el.hidden = problems.length === 0 && failures.length === 0;
     el.innerHTML = problems.map(function (p) {
-        return "<p>" + h(p) + ' &mdash; fix it on the <a href="#/settings">Settings</a> page, then restart.</p>';
+        return "<p>" + h(p) + ' &mdash; fix it on the <a href="#/settings">Settings</a> page.</p>';
+    }).join("") + failures.map(function (f) {
+        var what = h(f.project) + (f.target ? " (" + h(f.target) + ")" : "") + " " + h(f.version);
+        return "<p>The " + h(f.index) + " index leaves " + what + " out: " + h(f.error) +
+            " &mdash; failed " + f.count + " time" + (f.count === 1 ? "" : "s") + " since " + h(f.since) + ".</p>";
     }).join("");
 };
 
@@ -705,7 +713,7 @@ pages.release = function (name: string, version: string): void {
         html += "<tr><td class='info-label'>APT repository</td><td class='endpoint-cell'><a href='" + h(aptU + "/dists/stable/Release") + "' data-copy='" + h(aptU) + "'>" + h(aptU) + "</a><copy-btn data-src='a'></copy-btn></td></tr>";
         html += "</table></div>";
 
-        // npm metadata and image layers follow the project: a private project OR a private build needs a token.
+        // npm and the OCI tag list carry every published release, so both install THIS version.
         var relPriv = !!p.is_private || relMode === "private";
         html += '<div class="card"><h2>Install</h2>';
         html += codeBlock("Direct download (curl)", curlDownload(dlBase, r.version, priv));
@@ -1292,6 +1300,7 @@ const renderRetention = function (d: RetentionData): void {
     html += '<label>Keep on other branches<br><input class="form-input form-input-sm" type="number" id="ret-branch-keepn" min="0" max="100000" value="' + h(d.branch_keep_n) + '"></label>';
     html += '<label>Keep after branch deleted on GitHub (days)<br><input class="form-input form-input-sm" type="number" id="ret-branch-ttl" min="0" max="3650" value="' + h(d.branch_ttl_days) + '"></label>';
     html += '<label>Recency guard (hours)<br><input class="form-input form-input-sm" type="number" id="ret-recency" min="0" max="87600" value="' + h(d.recency_hours) + '"></label>';
+    html += '<label>Deleted-branch window (days, 0 = off)<br><input class="form-input form-input-sm" type="number" id="ret-deleted-days" min="0" max="36500" value="' + h(d.deleted_branch_days) + '"></label>';
     html += '<button class="btn btn-primary" type="submit">Save policy</button>';
     html += "</div></form></div>";
 
@@ -1327,7 +1336,7 @@ const renderRetention = function (d: RetentionData): void {
     html += "</div>";
 
     html += '<div class="card"><h2>Deleted branches</h2>';
-    html += '<p class="muted">Deletes every build on a non-default branch that GitHub confirms is gone from the project&#39;s repo. A branch, a tag, or an open pull request with that name keeps its builds. So does any branch GitHub does not answer for, and anything inside the recency guard. Site deployments are not included: a site stores a sanitized branch name, so GitHub cannot confirm it.</p>';
+    html += '<p class="muted">Deletes every build on a non-default branch that stayed gone from the project&#39;s repo for the whole deleted-branch window in the policy above. The wait counts from the time GitHub recorded the branch deleted, so a branch that went long ago can go at the first delete. When GitHub gives no time, the wait starts at the first check that finds the branch gone. A branch that comes back starts a new wait. A branch, a tag, or an open pull request with that name keeps its builds. So does any branch GitHub does not answer for, and anything inside the recency guard. A build&#39;s branch is a free label, so a name that is gone counts only when there is proof it was a ref of this repo: GitHub&#39;s own history of the repo (its activity log for a branch, a closed pull request for a pull request ref), a publish whose own GitHub token names that ref, or an earlier check that found it. Any other name is <em>unverified</em> and keeps its builds. The version of a deleted build is never given to another build. Site deployments are not included: a site stores a sanitized branch name, so GitHub cannot confirm it.</p>';
     html += '<div id="deleted-branches" style="margin-top:16px"></div>';
     html += '<div class="row-actions" style="margin-top:16px">';
     html += '<button class="btn" onclick="App.checkDeletedBranches(this)">Check branches on GitHub</button> ';
@@ -1340,14 +1349,19 @@ const renderRetention = function (d: RetentionData): void {
     if (form) {
         form.addEventListener("submit", function (e) {
             e.preventDefault();
-            var keepN = parseInt((document.getElementById("ret-keepn") as HTMLInputElement | HTMLSelectElement).value, 10);
-            var recency = parseInt((document.getElementById("ret-recency") as HTMLInputElement | HTMLSelectElement).value, 10);
-            var branchKeepN = parseInt((document.getElementById("ret-branch-keepn") as HTMLInputElement).value, 10);
-            var branchTTL = parseInt((document.getElementById("ret-branch-ttl") as HTMLInputElement).value, 10);
+            var keepN = wholeNumberInput("ret-keepn");
+            var recency = wholeNumberInput("ret-recency");
+            var branchKeepN = wholeNumberInput("ret-branch-keepn");
+            var branchTTL = wholeNumberInput("ret-branch-ttl");
+            var deletedDays = wholeNumberInput("ret-deleted-days");
+            if (keepN === null || recency === null || branchKeepN === null || branchTTL === null || deletedDays === null) {
+                alert("Each policy value must be a whole number. Nothing was saved.");
+                return;
+            }
             fetch("/api/retention", {
                 method: "PUT",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ keep_n: keepN, recency_hours: recency, branch_keep_n: branchKeepN, branch_ttl_days: branchTTL })
+                body: JSON.stringify({ keep_n: keepN, recency_hours: recency, branch_keep_n: branchKeepN, branch_ttl_days: branchTTL, deleted_branch_days: deletedDays })
             }).then(function (res) {
                 if (!res.ok) return res.text().then(function (t) { alert("Error: " + t); });
                 return res.json().then(renderRetention);
@@ -1356,7 +1370,14 @@ const renderRetention = function (d: RetentionData): void {
     }
 };
 
-const INVENTORY_HINT = "Every stored file with its size, timestamp, project, version, sha256, reference count, and the reason retention keeps it — plus totals grouped by that reason.";
+// wholeNumberInput reads a number field.
+const wholeNumberInput = function (id: string): number | null {
+    var raw = (document.getElementById(id) as HTMLInputElement).value.trim();
+    if (!/^[0-9]+$/.test(raw)) return null;
+    return parseInt(raw, 10);
+};
+
+const INVENTORY_HINT ="Every stored file with its size, timestamp, project, version, sha256, reference count, and the reason retention keeps it — plus totals grouped by that reason.";
 
 // The inventory is a debug dump of the server's own state. This never falls
 // back to the demo fixture on a failed request: a copied fixture would read as
@@ -1425,7 +1446,17 @@ const runRetention = function (): void {
     }).catch(function (e) { alert(failText("run GC", e)); });
 };
 
-const BRANCH_STATE_BADGE: Record<string, string> = { deleted: "danger", present: "success", default: "info", unknown: "warning" };
+const BRANCH_STATE_BADGE: Record<string, string> = { deleted: "danger", absent: "neutral", unverified: "neutral", present: "success", default: "info", unknown: "warning" };
+
+// branchNote says when a gone branch was first seen gone, and when its builds can go.
+const branchNote = function (b: RetentionBranch): string {
+    if (b.error) return b.error;
+    if (b.state === "unverified") return "not on GitHub, and nothing shows it was ever a ref of this repo: builds kept";
+    if (!b.absent_since) return "";
+    var note = "gone since " + new Date(b.absent_since).toLocaleDateString();
+    if (b.state === "absent") note += ", builds kept until " + new Date(b.delete_after).toLocaleDateString();
+    return note;
+};
 
 const renderDeletedBranches = function (rep: DeletedBranchesReport): void {
     var el = document.getElementById("deleted-branches");
@@ -1440,13 +1471,16 @@ const renderDeletedBranches = function (rep: DeletedBranchesReport): void {
     html += "</div>";
     html += '<table class="data-table"><thead><tr><th>Project</th><th>Repo</th><th>Branch</th><th>Builds</th><th>GitHub</th></tr></thead><tbody>';
     if (branches.length === 0) {
-        html += '<tr><td colspan="5" class="empty">No non-default branch builds outside the recency guard</td></tr>';
+        html += '<tr><td colspan="5" class="empty">' + (rep.deleted_branch_days === 0
+            ? "The deleted-branch window is 0, so this pass is off"
+            : "No non-default branch builds outside the recency guard") + "</td></tr>";
     }
     for (var i = 0; i < branches.length; i++) {
         var b = branches[i];
         html += "<tr><td><a href='#/projects/" + h(b.project_name) + "'>" + h(b.project_name) + "</a></td>";
         html += "<td>" + h(b.github_repo) + "</td><td>" + h(b.branch) + "</td><td>" + h(b.releases) + "</td>";
-        html += "<td>" + badge(BRANCH_STATE_BADGE[b.state] || "neutral", b.state) + (b.error ? ' <span class="muted">' + h(b.error) + "</span>" : "") + "</td></tr>";
+        var note = branchNote(b);
+        html += "<td>" + badge(BRANCH_STATE_BADGE[b.state] || "neutral", b.state) + (note ? ' <span class="muted">' + h(note) + "</span>" : "") + "</td></tr>";
     }
     html += "</tbody></table>";
     el.innerHTML = html;
@@ -1789,7 +1823,7 @@ let demoServices = {
 };
 
 const demoData: Record<string, unknown> = {
-    "/sidebar": { build: { version: "v0.0.0-demo", commit: "demo", commit_url: "", short_commit: "demo", date: "" }, build_age: "", cpu_percent: "0.0%", disk_used: "0 B", disk_total: "0 B", problems: [] },
+    "/sidebar": { build: { version: "v0.0.0-demo", commit: "demo", commit_url: "", short_commit: "demo", date: "" }, build_age: "", cpu_percent: "0.0%", disk_used: "0 B", disk_total: "0 B", problems: [], package_failures: [] },
     "/dashboard": {
         stats: { project_count: 2, release_count: 5, artifact_count: 12, total_storage_bytes: 52428800, token_count: 3, site_count: 3 },
         recent: [
@@ -1913,17 +1947,17 @@ const demoData: Record<string, unknown> = {
     "/settings": {
         can_restart: true,
         settings: [
-            { name: "BUILDHOST_PRIMARY_DOMAIN", group: "Domains", kind: "string", default: "", description: "The apex that owns the web UI.", env_only: false, live: false, value: "example.com", set: true, source: "environment", restart_pending: false },
-            { name: "BUILDHOST_SECRET_SERVER_TOKEN", group: "GitHub", kind: "secret", default: "", description: "secret-server machine token.", env_only: false, live: false, value: "", set: true, source: "dashboard", restart_pending: true },
-            { name: "BUILDHOST_GITHUB_APP_PRIVATE_KEY", group: "GitHub", kind: "pem", default: "", description: "GitHub App private key: the PEM text, or a path to the PEM file.", env_only: false, live: false, value: "", set: true, source: "dashboard", restart_pending: false, fingerprint: "SHA256:c5Kx0sA8m2Q1yJ9Xh0v3m6eZfQn1uYk7bR2wT4pLs8E=" },
-            { name: "BUILDHOST_STORAGE_COMPRESS", group: "Server", kind: "bool", default: "true", description: "zstd-compress stored blobs.", env_only: false, live: false, value: "", set: false, source: "default", restart_pending: false },
-            { name: "BUILDHOST_RUN_FILES_KEEP", group: "Janitors", kind: "duration", default: "24h", description: "How long a run's files outlive the run.", env_only: false, live: false, value: "", set: false, source: "default", restart_pending: false },
-            { name: "BUILDHOST_MAX_UPLOAD_SIZE", group: "Uploads", kind: "bytes", default: "2G", description: "Cap on one REST artifact upload.", env_only: false, live: true, value: "4G", set: true, source: "dashboard", restart_pending: false },
-            { name: "BUILDHOST_DATA_DIR", group: "Server", kind: "string", default: "./data", description: "Blob store and temp directory.", env_only: true, live: false, value: "/data", set: true, source: "environment", restart_pending: false }
+            { name: "BUILDHOST_PRIMARY_DOMAIN", group: "Domains", kind: "string", default: "", description: "The apex that owns the web UI.", env_only: false, value: "example.com", set: true, source: "environment" },
+            { name: "BUILDHOST_SECRET_SERVER_TOKEN", group: "GitHub", kind: "secret", default: "", description: "secret-server machine token.", env_only: false, value: "", set: true, source: "dashboard" },
+            { name: "BUILDHOST_GITHUB_APP_PRIVATE_KEY", group: "GitHub", kind: "pem", default: "", description: "GitHub App private key: the PEM text, or a path to the PEM file.", env_only: false, value: "", set: true, source: "dashboard", fingerprint: "SHA256:c5Kx0sA8m2Q1yJ9Xh0v3m6eZfQn1uYk7bR2wT4pLs8E=" },
+            { name: "BUILDHOST_STORAGE_COMPRESS", group: "Server", kind: "bool", default: "true", description: "zstd-compress stored blobs.", env_only: false, value: "", set: false, source: "default" },
+            { name: "BUILDHOST_RUN_FILES_KEEP", group: "Janitors", kind: "duration", default: "24h", description: "How long a run's files outlive the run.", env_only: false, value: "", set: false, source: "default" },
+            { name: "BUILDHOST_MAX_UPLOAD_SIZE", group: "Uploads", kind: "bytes", default: "2G", description: "Cap on one REST artifact upload.", env_only: false, value: "4G", set: true, source: "dashboard" },
+            { name: "BUILDHOST_DATA_DIR", group: "Server", kind: "string", default: "./data", description: "Blob store and temp directory.", env_only: true, value: "/data", set: true, source: "environment" }
         ]
     },
     "/retention": {
-        keep_n: 10, recency_hours: 24, branch_keep_n: 1, branch_ttl_days: 7, sweeper_enabled: false, sweeper_enforce: false,
+        keep_n: 10, recency_hours: 24, branch_keep_n: 1, branch_ttl_days: 7, deleted_branch_days: 30, sweeper_enabled: false, sweeper_enforce: false,
         preview: {
             enforced: false, release_count: 3, keep_n_count: 2, abandoned_count: 1,
             blobs: 4, blobs_retained: 1, reclaimable_bytes: 18874368,
@@ -1935,16 +1969,18 @@ const demoData: Record<string, unknown> = {
         }
     },
     "/retention/deleted-branches": {
-        enforced: false, release_count: 2, keep_n_count: 0, abandoned_count: 0,
+        deleted_branch_days: 30, enforced: false, release_count: 2, keep_n_count: 0, abandoned_count: 0,
         blobs: 2, blobs_retained: 0, reclaimable_bytes: 12582912,
         releases: [
             { project_name: "myapp", project_id: 1, branch: "feature-x", version: "5", reason: "deleted-branch" },
             { project_name: "myapp", project_id: 1, branch: "feature-x", version: "4", reason: "deleted-branch" }
         ],
         branches: [
-            { project_name: "myapp", github_repo: "myorg/myapp", branch: "feature-x", state: "deleted", error: "", releases: 2 },
-            { project_name: "myapp", github_repo: "myorg/myapp", branch: "release", state: "present", error: "", releases: 3 },
-            { project_name: "cli-tool", github_repo: "myorg/cli-tool", branch: "fix-y", state: "unknown", error: "GitHub answered 403 for myorg/cli-tool/branches/fix-y", releases: 1 }
+            { project_name: "myapp", github_repo: "myorg/myapp", branch: "feature-x", state: "deleted", error: "", releases: 2, absent_since: "2026-01-02T00:00:00Z", delete_after: "2026-02-01T00:00:00Z" },
+            { project_name: "myapp", github_repo: "myorg/myapp", branch: "old-idea", state: "absent", error: "", releases: 1, absent_since: "2026-02-10T00:00:00Z", delete_after: "2026-03-12T00:00:00Z" },
+            { project_name: "myapp", github_repo: "myorg/myapp", branch: "release", state: "present", error: "", releases: 3, absent_since: "", delete_after: "" },
+            { project_name: "myapp", github_repo: "myorg/myapp", branch: "nightly", state: "unverified", error: "", releases: 4, absent_since: "", delete_after: "" },
+            { project_name: "cli-tool", github_repo: "myorg/cli-tool", branch: "fix-y", state: "unknown", error: "GitHub answered 403 for myorg/cli-tool/branches/fix-y", releases: 1, absent_since: "", delete_after: "" }
         ]
     },
     "/retention/inventory": {
@@ -2431,7 +2467,7 @@ const gitHubCredentialHTML = function (d: GitHubCredentialData): string {
     } else if (d.source === "token") {
         head = "<p><strong>Working.</strong> buildhost signs its GitHub calls with a token" + (d.token_set ? " from <code>BUILDHOST_GITHUB_TOKEN</code>" : " that secret-server vended") + ".</p>";
     } else if (d.app_problem) {
-        head = '<p class="error"><strong>Not working.</strong> ' + h(d.app_problem) + ". Fix it on the " + settings + " page, then restart.</p>";
+        head = '<p class="error"><strong>Not working.</strong> ' + h(d.app_problem) + ". Fix it on the " + settings + " page.</p>";
     } else if (ss.configured && !ss.ok) {
         head = '<p class="error"><strong>Not working.</strong> The secret-server fetch failed' + (ss.at ? " at " + h(ss.at) : "") + ": " + h(ss.error || "no error text") + ". buildhost retries every minute.</p>";
     } else {
@@ -2467,14 +2503,9 @@ pages.settings = function (): void {
 const SETTING_SOURCE_BADGE: Record<string, string> = { dashboard: "badge-info", environment: "badge-neutral", default: "badge-neutral" };
 
 const renderSettings = function (d: SettingsData): void {
-    const pending = d.settings.filter((s) => s.restart_pending);
     let html = "<h1>Settings</h1>";
     html += '<div class="card"><p class="muted">A value saved here takes precedence over the environment variable of the same name. Saving an empty field stores an empty value. Clear removes the saved value, so the environment and then the default apply again. ' +
-        "Upload limits apply at once. Every other setting applies when the server restarts. A change after which the server would not start is refused.</p>";
-    if (pending.length) {
-        html += '<p class="error">' + h(pending.length) + " saved setting" + (pending.length === 1 ? " waits" : "s wait") + " for a restart: " +
-            pending.map((s) => "<code>" + h(s.name) + "</code>").join(", ") + ".</p>";
-    }
+        "A saved setting applies at once, with no restart. The page checks a value while you type and says what is wrong with it before you save. A change the server cannot run with is refused.</p>";
     if (d.can_restart) {
         html += '<p><button class="btn btn-danger" id="settings-restart">Restart server</button> <span class="muted">Finishes in-flight requests, then exits so the container restart policy starts it again.</span></p>';
     }
@@ -2494,8 +2525,20 @@ const renderSettings = function (d: SettingsData): void {
             return;
         }
         const input = f.querySelector<HTMLInputElement | HTMLTextAreaElement>(".form-input")!;
+        const initial = input.value;
+        let timer = 0;
+        input.addEventListener("input", function () {
+            clearTimeout(timer);
+            // An untouched field has nothing to check. An empty secret field means "keep the stored value".
+            if (input.value === initial || (f.dataset.secret === "1" && input.value.trim() === "")) {
+                showSettingCheck(f, { ok: true });
+                return;
+            }
+            timer = setTimeout(function () { validateSetting(f, input.value); }, SETTING_CHECK_DELAY_MS);
+        });
         f.addEventListener("submit", function (e) {
             e.preventDefault();
+            clearTimeout(timer);
             if (input.value.trim() === "" && f.dataset.secret === "1" &&
                 !confirm("Save an EMPTY value for " + f.dataset.setting + "? It replaces the stored value and overrides the environment. Use Clear to fall back to the environment instead.")) return;
             saveSetting(f.dataset.setting!, "PUT", input.value, f);
@@ -2515,15 +2558,50 @@ const renderSettings = function (d: SettingsData): void {
         }
     });
     document.querySelectorAll<HTMLButtonElement>("button[data-clear]").forEach(function (b) {
-        b.addEventListener("click", function () { saveSetting(b.dataset.clear!, "DELETE", null); });
+        b.addEventListener("click", function () { saveSetting(b.dataset.clear!, "DELETE", null, b.closest("form") ?? undefined); });
     });
     document.getElementById("settings-restart")?.addEventListener("click", restartServer);
+};
+
+const SETTING_CHECK_DELAY_MS = 250;
+
+// One box for what stops a save, one for what a save leaves not working.
+const SETTING_CHECK_BOXES = '<div class="settings-error error" hidden></div><div class="settings-warning" hidden></div>';
+
+// showSettingCheck puts a check result under the field. Save is off while the value has an error.
+const showSettingCheck = function (f: HTMLFormElement, res: SettingCheck): void {
+    const err = f.querySelector<HTMLElement>(".settings-error")!;
+    const warn = f.querySelector<HTMLElement>(".settings-warning")!;
+    err.textContent = res.error ?? "";
+    err.hidden = !res.error;
+    warn.textContent = res.warning ? "Saves, but: " + res.warning : "";
+    warn.hidden = !res.warning;
+    const save = f.querySelector<HTMLButtonElement>("button[type=submit]");
+    if (save) save.disabled = !!res.error;
+    f.querySelector<HTMLElement>(".form-input")?.classList.toggle("form-input-invalid", !!res.error);
+};
+
+// validateSetting asks the server to check a value the way a save does. It stores nothing.
+const validateSetting = function (f: HTMLFormElement, value: string): void {
+    const input = f.querySelector<HTMLInputElement | HTMLTextAreaElement>(".form-input")!;
+    fetch("/api/settings/" + encodeURIComponent(f.dataset.setting!) + "/validate", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ value: value })
+    }).then(function (res) {
+        if (!res.ok) return res.text().then(function (t) { throw new Error(t.trim() || "HTTP " + res.status); });
+        return res.json().then(function (check: SettingCheck) {
+            // The operator typed more while the request ran. A later check covers that text.
+            if (input.value === value) showSettingCheck(f, check);
+        });
+    }).catch(function (e) {
+        if (input.value === value) showSettingCheck(f, { ok: true, warning: "this value was not checked (" + (e instanceof Error ? e.message : String(e)) + "). Save checks it." });
+    });
 };
 
 const settingRowHTML = function (s: SettingRow): string {
     const secret = s.kind === "secret" || s.kind === "pem";
     let html = '<tr><td class="settings-name"><code>' + h(s.name) + '</code> <span class="badge ' + (SETTING_SOURCE_BADGE[s.source] ?? "badge-neutral") + '">' + h(s.source) + "</span>";
-    if (s.restart_pending) html += ' <span class="badge badge-warning">restart pending</span>';
     html += '<div class="muted">' + h(s.description) + (s.default ? " Default: <code>" + h(s.default) + "</code>." : "") + "</div></td><td>";
     if (s.env_only) {
         html += "<code>" + h(s.value || "(empty)") + '</code><div class="muted">Environment only.</div>';
@@ -2537,7 +2615,7 @@ const settingRowHTML = function (s: SettingRow): string {
             const v = s.value || s.default;
             const on = v === "true" || v === "1";
             html += '<form class="settings-form"' + attrs + '><label class="settings-check"><input type="checkbox" data-bool="' + h(s.name) + '"' + (on ? " checked" : "") + "> " + (on ? "on" : "off") + "</label>" + clear +
-                '<div class="settings-error error" hidden></div></form>';
+                SETTING_CHECK_BOXES + "</form>";
         } else if (s.kind === "pem") {
             if (s.fingerprint) html += '<div>Stored key: <code>' + h(s.fingerprint) + '</code> <span class="muted">(GitHub shows the same fingerprint next to the key on the App settings page)</span></div>';
             if (s.problem) html += '<div class="error">The stored value does not work: ' + h(s.problem) + "</div>";
@@ -2545,11 +2623,11 @@ const settingRowHTML = function (s: SettingRow): string {
                 '<textarea class="form-input settings-pem" rows="6" spellcheck="false" autocomplete="off" placeholder="' + h(placeholder + ". Paste -----BEGIN RSA PRIVATE KEY----- ..., or choose the .pem file") + '"></textarea>' +
                 '<div class="settings-pem-hint muted"></div>' +
                 '<div class="settings-form-actions"><input type="file" accept=".pem,.key,text/plain">' + save + clear + "</div>" +
-                '<div class="settings-error error" hidden></div></form>';
+                SETTING_CHECK_BOXES + "</form>";
         } else {
             html += '<form class="settings-form"' + attrs + '><input class="form-input" type="' + (secret ? "password" : "text") +
                 '" autocomplete="off" value="' + h(secret ? "" : s.value) + '" placeholder="' + h(placeholder) + '">' + save + clear +
-                '<div class="settings-error error" hidden></div></form>';
+                SETTING_CHECK_BOXES + "</form>";
         }
     }
     return html + "</td></tr>";
@@ -2576,6 +2654,9 @@ const saveSetting = function (name: string, method: "PUT" | "DELETE", value: str
             if (!box) { alert("Not saved: " + t); return; }
             box.textContent = "Not saved, the previous value stays: " + t.trim();
             box.hidden = false;
+            // A checkbox saves on its change, so a refused save puts it back.
+            const check = form?.querySelector<HTMLInputElement>("input[data-bool]");
+            if (check && method === "PUT") check.checked = !check.checked;
         });
         return res.json().then(renderSettings);
     }).catch(function (e) { alert(failText("save", e)); });
@@ -2739,7 +2820,7 @@ document.addEventListener("DOMContentLoaded", function () {
         return apiFetch<SidebarData>("/sidebar");
     }).then(function (data) {
         sidebarCache = data;
-        renderBanner(data.problems);
+        renderBanner(data.problems, data.package_failures || []);
         route();
     });
 });

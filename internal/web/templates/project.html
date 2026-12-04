@@ -18,6 +18,9 @@
 <section class="install">
   <h2>Install &amp; download</h2>
   {{with .Install}}
+  {{if .Private}}
+  <p class="lede">This project is private. The public Homebrew tap, APT repository and npm registry do not list it. Every command below sends a token that can read it, as <code>$TOKEN</code>. Homebrew installs it from the authenticated tap, which replaces the public tap under the same name.</p>
+  {{end}}
   {{if .HasBinary}}
   <h3>Download the latest binary</h3>
   <pre class="cmd"><code>{{.Curl}}</code></pre>

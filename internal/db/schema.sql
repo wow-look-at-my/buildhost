@@ -169,9 +169,10 @@ CREATE TABLE retention_settings (
     id            INTEGER PRIMARY KEY CHECK (id = 1),
     keep_n        INTEGER NOT NULL DEFAULT 10,
     recency_hours INTEGER NOT NULL DEFAULT 24,
-    updated_at    DATETIME NOT NULL DEFAULT (datetime('now')),
     branch_keep_n   INTEGER NOT NULL DEFAULT 1,
-    branch_ttl_days INTEGER NOT NULL DEFAULT 7
+    branch_ttl_days INTEGER NOT NULL DEFAULT 7,
+    deleted_branch_days INTEGER NOT NULL DEFAULT 30,
+    updated_at    DATETIME NOT NULL DEFAULT (datetime('now'))
 );
 
 CREATE TABLE deleted_branches (
@@ -179,6 +180,28 @@ CREATE TABLE deleted_branches (
     branch     TEXT NOT NULL,
     deleted_at DATETIME NOT NULL DEFAULT (datetime('now')),
     PRIMARY KEY (project_id, branch)
+);
+
+CREATE TABLE absent_refs (
+    project_id      INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    git_branch      TEXT NOT NULL,
+    first_absent_at DATETIME NOT NULL,
+    PRIMARY KEY (project_id, git_branch)
+);
+
+CREATE TABLE known_refs (
+    project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    git_branch TEXT NOT NULL,
+    known_at   DATETIME NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (project_id, git_branch)
+);
+
+CREATE TABLE retired_versions (
+    project_id  INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    version     TEXT NOT NULL,
+    version_num INTEGER NOT NULL,
+    retired_at  DATETIME NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (project_id, version)
 );
 
 CREATE TABLE server_settings (

@@ -80,7 +80,11 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, `{"error":"invalid json body"}`, http.StatusBadRequest)
 			return
 		}
-		fetched, fetchedCT, err := fetchFromURL(ctx, fetchReq.URL, fetchReq.Headers, h.FetchDomains)
+		domains := h.FetchDomains
+		if domains == nil {
+			domains = auth.SiteFetchDomains()
+		}
+		fetched, fetchedCT, err := fetchFromURL(ctx, fetchReq.URL, fetchReq.Headers, domains)
 		if err != nil {
 			span.RecordError(err)
 			http.Error(w, jsonErrorDoc(err.Error()), http.StatusBadRequest)
@@ -118,7 +122,7 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 		zr, zerr := zip.NewReader(tmp, zipSize)
 		if zerr != nil {
 			span.RecordError(zerr)
-			http.Error(w, `{"error":"invalid archive"}`, http.StatusBadRequest)
+			http.Error(w, jsonErrorDoc("invalid archive: "+zerr.Error()), http.StatusBadRequest)
 			return
 		}
 		storageKey, size, sha256hex, fileCount, validErr, storeErr = h.storeTar(ctx, func(out io.Writer) (int, error) {
@@ -141,7 +145,9 @@ func (h *Handler) Upload(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(validErr, errSiteTooLarge) {
 			http.Error(w, `{"error":"decompressed archive too large"}`, http.StatusRequestEntityTooLarge)
 		} else {
-			http.Error(w, `{"error":"invalid archive"}`, http.StatusBadRequest)
+			// The reason is about the caller's own archive, so the caller reads it in its log.
+			slog.Warn("sites: archive refused", "project", project.Name, "branch", rt.branch, "err", validErr)
+			http.Error(w, jsonErrorDoc("invalid archive: "+validErr.Error()), http.StatusBadRequest)
 		}
 		return
 	}
@@ -228,6 +234,24 @@ func (h *Handler) storeTar(ctx context.Context, writeTar func(io.Writer) (int, e
 		os.Remove(tmp.Name())
 	}()
 
+	sha, fileCount, validErr, storeErr = archiveTar(tmp, writeTar)
+	if validErr != nil || storeErr != nil {
+		return "", 0, "", 0, validErr, storeErr
+	}
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		return "", 0, "", 0, nil, fmt.Errorf("rewind archive temp: %w", err)
+	}
+
+	key, size, perr := putUncompressed(ctx, h.Store, tmp)
+	if perr != nil {
+		return "", 0, "", 0, nil, perr
+	}
+	return key, size, sha, fileCount, nil, nil
+}
+
+// archiveTar writes the tar that writeTar produces into dst as an indexed archive, and hashes the tar on the way.
+// validErr is the client's: the tar is wrong or over a cap. storeErr is the server's: dst could not be written.
+func archiveTar(dst io.WriteSeeker, writeTar func(io.Writer) (int, error)) (sha string, fileCount int, validErr, storeErr error) {
 	hasher := sha256.New()
 	pr, pw := io.Pipe()
 	type result struct {
@@ -242,28 +266,25 @@ func (h *Handler) storeTar(ctx context.Context, writeTar func(io.Writer) (int, e
 		rc <- result{n, werr}
 	}()
 
-	_, aerr := binarchive.WriteFromTar(tmp, tar.NewReader(pr), binarchive.Limits{
+	_, aerr := binarchive.WriteFromTar(dst, tar.NewReader(pr), binarchive.Limits{
 		MaxEntries:   maxFileCount,
 		MaxTotalSize: maxSiteDecompressedSize,
 	})
 	// Unblocks the producer if the archive writer stopped early.
 	pr.CloseWithError(aerr)
 	res := <-rc
+	// A write that failed is this server's failure.
+	var werr *binarchive.WriteError
+	if errors.As(aerr, &werr) {
+		return "", 0, nil, fmt.Errorf("archive site: %w", aerr)
+	}
 	if res.err != nil {
-		return "", 0, "", 0, res.err, nil
+		return "", 0, res.err, nil
 	}
 	if aerr != nil {
-		return "", 0, "", 0, fmt.Errorf("archive site: %w", aerr), nil
+		return "", 0, fmt.Errorf("archive site: %w", aerr), nil
 	}
-	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
-		return "", 0, "", 0, nil, fmt.Errorf("rewind archive temp: %w", err)
-	}
-
-	key, size, perr := putUncompressed(ctx, h.Store, tmp)
-	if perr != nil {
-		return "", 0, "", 0, nil, perr
-	}
-	return key, size, hex.EncodeToString(hasher.Sum(nil)), res.n, nil, nil
+	return hex.EncodeToString(hasher.Sum(nil)), res.n, nil, nil
 }
 
 // putUncompressed stores a blob without the storage layer's whole-blob zstd

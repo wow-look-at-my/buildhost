@@ -12,9 +12,11 @@ The row is a digest cache only. `storage_key` records the SOURCE artifact blob. 
 
 The gzip header fields and the member order are fixed. The input is content-addressed. `TestDebGenerationDeterministic` pins all of it. The rows also ride the existing retention cascade (`deleteReleaseRows`).
 
-The deb bytes, unlike a tar.gz, also bake in MUTABLE project state. That is the control `Description`, `Homepage` and `Depends`, and the create_service postinst, prerm and unit members. Each row's `metadata` therefore records a fingerprint of exactly those inputs (`{"inputs_sha256": ...}`, `debDigestFingerprint`). A mismatch reads as a miss and refills the row in place. An operator who flips create_service through the project PATCH, with no new release, causes one. Without that, the row keeps a stale digest, and apt rejects every pool download against it.
+The deb bytes, unlike a tar.gz, also bake in MUTABLE project state. Each row's `metadata` therefore records a fingerprint of exactly those inputs (`{"inputs_sha256": ...}`, `debDigestFingerprint`). A mismatch reads as a miss and refills the row in place. An operator who flips create_service through the project PATCH, with no new release, causes one. Without that, the row keeps a stale digest, and apt rejects every pool download against it.
 
-ONE shared renderer produces `Packages` and the `Release` and `InRelease` SHA256 lines. It is `packagesEntry` in `packages.go`, consumed by `computePackagesHashes` in `release.go`. The signed hashes therefore always describe exactly the served index bytes. A digest failure surfaces as a 500 on both routes. Before the cache it fell back silently to the RAW upload's size and sha, which are values apt can never verify a download against. With the cache warm, a `Packages`, `Release` or `InRelease` request costs one DB read per architecture, and no repackaging.
+It is `packagesEntry` in `packages.go`, consumed by `packagesHashes` in `release.go`. The signed hashes therefore always describe exactly the served index bytes. A digest failure in a project's own repository is a 500 on both routes, and is logged at error level with the project and the error. An empty index there tells apt the package does not exist.
+
+Concurrent requests for one uncached digest share one generation (`flight.go`). It runs detached from the request that started it, so a client that hangs up wastes nothing. `buildhost serve` fills the digest of every project's latest release at start, one at a time, off the request path (`BackfillDigests`, `backfill.go`). That covers the first request after a `TransformVersion` change. A cold request builds only the debs its index lists that are still uncached: one deb for a project's own repository. A deb build is compression passes over the artifact (see `docs/formats/repackaging.md`), so a 32 MB artifact costs about a second.
 
 ## Depends
 
@@ -50,4 +52,6 @@ A private project passes a read token through `BUILDHOST_TOKEN`. The installer t
 
 A public project's deb redirects unsigned.
 
-The route registers `/private/dists/`, `/private/pool/` and `/private/key.asc` on their own. These are more specific than `/{path...}`, so a project named exactly `private` has no per-project repository.
+A project in the scope whose entry fails is left out of that answer. The rest are listed. The omission is logged at error level with the project, the version, the architecture and the error. The admin dashboard's banner names it on every page (`internal/pkgfail`) until the project builds again. One project that cannot be packaged therefore never takes `apt-get update` down for every other package.
+
+These are more specific than `/{path...}`, so a project named exactly `private` has no per-project repository.

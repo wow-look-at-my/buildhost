@@ -28,13 +28,11 @@ It mints a buildhost-signed `bh_session` cookie that carries **login and the Git
 
 Each project records the GitHub `owner/repo` it was provisioned from. The field is `projects.github_repo`, set from the OIDC publish subject `repo:OWNER/NAME:...` through `WithOIDCRepo` on create. Each write re-syncs it. `Authenticate` verifies `bh_session` and puts `WithUser(login)` and `WithGitHubToken` on the request. `requireProject` then calls `userCanReadProject`. That grants read only when the signed-in user can reach the repo.
 
-The probe is `GET /repos/{owner}/{repo}` with the user's token, and access means a `200` (`canAccessRepo`, cached per login, repo and token-fingerprint for 5m).
-
 `checkRepoAccess` classifies the probe multiple ways. A `200` is access. A `404` is a definite no, because GitHub 404s a repo the token cannot see. A `401` means **the session's embedded token itself is dead**, revoked or expired mid-session. On this fixed-host authenticated GET, rate limiting answers 403 or 429 and never 401. A 401 is therefore unambiguous.
 
 The cache stores **only authoritative answers**: 200, 404, and the token-dead 401. A dead token never comes back, and the fingerprint key re-checks a fresh sign-in. A *transient* failure therefore denies the request and is not cached. A network error, a 5xx, a 429 and a rate-limit 403 are all transient. Caching one pins an authorized owner to "Access denied" for a whole TTL over a momentary GitHub hiccup. The token fingerprint in the key does the matching job for a re-login.
 
-A broader-scoped token is never shadowed by a negative answer cached against the token. Every probe outcome other than 200 and logs at WARN with the repo and the status.
+A broader-scoped token is never shadowed by a negative answer cached against the token. Every probe outcome other than 200 and 404 logs at WARN with the repo and the status.
 
 This applies to ReadAccess and HiddenReadAccess. It never grants write, which still needs a `write` token. A project with no recorded `github_repo` cannot be opened through GitHub login at all. A token is the only way in.
 
@@ -50,7 +48,7 @@ A 401 used to go in the transient bucket. A browser whose 12h cookie outlived it
 
 The user re-authenticates as an account that has access. That replaces a dead-end JSON `401` no browser can act on. The resolved project goes into the request context before the access switch. The page can then name the repo. The page relaxes CSP to `default-src 'none'` plus `style-src 'unsafe-inline'` for one inline `<style>`. It runs no scripts.
 
-`safeNextURL` accepts only a same-site path, or an apex or subdomain URL. There is no open redirect. `apexRootURL` derives the apex by a strip of a known service label. The whole flow is apex-only (`/__signin`, `/__signin/callback` and `/__signout`, through `HandleRaw`), because GitHub OAuth registers a single callback URL. An unconfigured server falls a browser back to the plain JSON `401`. Programmatic clients and `/v2/` OCI never change.
+`safeNextURL` accepts only a same-site path, or an apex or subdomain URL. There is no open redirect. `apexRootURL` derives the apex by a strip of a known service label. The whole flow is apex-only, because GitHub OAuth registers a single callback URL. An unconfigured server falls a browser back to the plain JSON `401`. Programmatic clients and `/v2/` OCI never change.
 
 A public site (`X-Public-Site: true`) is still served with no auth at all.
 
@@ -62,7 +60,11 @@ Create a GitHub OAuth App with the callback `https://{apex}/__signin/callback`. 
 
 `myapp.<site-domain>` is a different REGISTRABLE domain from the primary apex. The `Domain=<apex>` `bh_session` cookie therefore cannot cross to it. The single OAuth App's callback also lives on the primary apex only. An unauthenticated site-domain browser gets a 303 to `https://<BUILDHOST_PRIMARY_DOMAIN>/__signin?next=<original URL>`. With no primary domain configured it gets the plain JSON 401 instead, not a redirect to an apex that cannot complete OAuth.
 
-Sign-in there is a full OAuth round trip. It completes at once when the request already carries a valid primary-apex session. The server then parks the minted session VALUE under a random one-time nonce (`ssoHandoffs`, in memory, TTL-swept). A start voids the in-flight codes harmlessly. The browser gets a 303 to `https://<next-host>/__sso?code=<signed nonce+next>&next=<original>`. The code is HMAC-signed with the shared `download-signing.key`, purpose-separated.
+Sign-in there is a full OAuth round trip. It completes at once when the request already carries a valid primary-apex session. The server then parks the minted session VALUE under a random one-time nonce (`ssoHandoffs`, in memory, TTL-swept). A restart voids the in-flight codes harmlessly. The browser gets a 303 to `https://<next-host>/__sso?code=<signed nonce+next>&next=<original>`. The code is HMAC-signed with the shared `download-signing.key`, purpose-separated.
+
+It expires in 60s or less. A redemption deletes it. As a result, it is single-use. It also BINDS the destination, and a mismatched `next` query parameter is rejected. **The session token itself never appears in any URL.** The code is worthless without the server-side entry.
+
+Tests assert that: no token material reaches any Location header.
 
 It expires in 60s or less. A redemption deletes it. As a result, it is single-use. It also BINDS the destination, and a mismatched `next` query parameter is rejected. **The session token itself never appears in any URL.** The code is worthless without the server-side entry.
 
@@ -74,10 +76,10 @@ Consider the cross-site theft shapes. A crafted signin link to an attacker's pub
 
 ## Unknown-domain exposure (scoped to the primary apex when configured)
 
-With `BUILDHOST_PRIMARY_DOMAIN` set, the web frontend (`/`, `/projects/*`, `/_ui/style.css`) and the WHOLE `/api/v1` surface answer only on that apex. They register through `auth.HandlePrimary` and `auth.HandleRawPrimary` (internal/auth/registry.go). The `primaryOnly` gate there compares the port-stripped, case-folded request Host against the configured apex. Any other unclaimed host gets the router's own `http.NotFound`. The gate runs BEFORE requireProject, so no auth semantics run off-apex at all: no 401, no sign-in redirect, no OIDC auto-provisioning. The 404 is byte-same to the one for a genuinely unregistered path, so there is no "buildhost but wrong host" fingerprint.
+With `BUILDHOST_PRIMARY_DOMAIN` set, the web frontend and the WHOLE `/api/v1` surface answer only on that apex. They register through `auth.HandlePrimary` and `auth.HandleRawPrimary` (internal/auth/registry.go). The `primaryOnly` gate there compares the port-stripped, case-folded request Host against the configured apex. Any other unclaimed host gets the router's own `http.NotFound`. The gate runs BEFORE requireProject, so no auth semantics run off-apex at all: no 401, no sign-in redirect, no OIDC auto-provisioning. The 404 is byte-same to the one for a genuinely unregistered path, so there is no "buildhost but wrong host" fingerprint.
 
 `TestPrimaryDomain_ScopesWebAndAPIToApex` pins that.
 
-Some routes stay host-agnostic on every unclaimed host, the bare site apex and a stray CNAME included. They are `/healthz` and `/ready-to-update` (a container-internal probe addresses the server by container DNS or localhost. `/healthz` still answers 404 on the CDN-cached service and site-domain hosts), `/llms.txt`. The sign-in flow (`/__signin`, `/__signin/callback` and `/__signout`), `/__sso` (bare-site-apex redemption relies on the fallthrough), and the `/npm/*` redirect to `npm.{domain}`. With `BUILDHOST_PRIMARY_DOMAIN` unset the historical fully-host-agnostic behavior is byte-same, so an IP or localhost deployment is unchanged. The gate is serve-time only.
+Some routes stay host-agnostic on every unclaimed host, the bare site apex and a stray CNAME included. They are `/healthz` and `/ready-to-update` (a container-internal probe addresses the server by container DNS or localhost. `/healthz` still answers 404 on the CDN-cached service and site-domain hosts), `/llms.txt`. The sign-in flow, `/__sso` (bare-site-apex redemption relies on the fallthrough), and the `/npm/*` redirect to `npm.{domain}`. With `BUILDHOST_PRIMARY_DOMAIN` unset the historical fully-host-agnostic behavior is byte-same, so an IP or localhost deployment is unchanged. The gate is serve-time only.
 
 A configured primary domain never changes the route table. `TestPrimaryDomain_UnsetKeepsHostAgnostic` pins both.

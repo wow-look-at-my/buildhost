@@ -12,7 +12,7 @@ This document lives at `__BASE_URL__/llms.txt` and is written for LLMs and autom
 ## Core concepts
 
 - **Project**: a named container for releases (for example, `myapp`). Project names match `[a-z0-9][a-z0-9._-]{0,127}` and may contain `/` for grouping.
-- **Release**: one version of a project. Versions auto-increment by default (`1`, `2`, `3`, ...) or use semver if the project opts in.
+- **Release**: one version of a project. Versions auto-increment by default or use semver if the project opts in.
 - **Artifact**: an uploaded binary for a specific OS and architecture, such as `linux/amd64`. A release can hold many artifacts.
 - **Branch**: the git branch is a first-class field on every release. You can therefore always fetch the latest build of a branch.
 - **Visibility**: projects are public or private. Private projects require an auth token on every endpoint, including the package-manager formats. A project follows the GitHub repo that publishes it, unless an operator forces a folder, the project or one build public or private. A build forced private needs a token to download even when its project is public.
@@ -36,7 +36,7 @@ curl -fLo buildhost "__DL_URL__/buildhost?os=linux&arch=amd64"
 chmod +x buildhost
 ```
 
-`os` is `linux`, `darwin` or `windows`. `arch` is `amd64` or `arm64`.
+`arch` is `amd64` or `arm64`.
 
 ```
 # Create a project once
@@ -68,7 +68,7 @@ PUT  __BASE_URL__/api/v1/projects/{project}/releases/{version}/artifacts/{os}/{a
 POST __BASE_URL__/api/v1/projects/{project}/releases/{version}/publish
 ```
 
-The upload's `{os}` segment accepts one OS, a comma-separated list such as `linux,darwin,windows`, or `cosmo` for linux, darwin and windows together. The aliases `any`, `all` and `universal` mean the same as `cosmo`. The `{arch}` segment accepts a list, or `any` or `all` for amd64 and arm64.
+The upload's `{os}` segment accepts one OS, a comma-separated list such as `linux,darwin,windows`, or `cosmo` for linux, darwin and windows together. The `{arch}` segment accepts a list, or `any` or `all` for amd64 and arm64.
 
 The body is stored once. One ordinary artifact row is created per os/arch combination. The set is all-or-nothing. A conflicting combination returns 409. Downloads are therefore unchanged. Always request a concrete os/arch.
 
@@ -78,7 +78,7 @@ That per-combination fan-out applies to a file that is NOT an APE. There the com
 
 The uploaded body can instead carry APE magic while the segments expand to more than one combination. The upload then publishes ONE artifact that covers them all, exactly as the `/artifacts/ape` endpoint below does. It answers with that single artifact JSON object rather than an array. A file that runs on N platforms gets one download link, not N.
 
-One binary can run on SEVERAL platforms. An Portable Executable is such a binary. It boots natively on Linux, macOS and Windows from one file. The registry publishes it as ONE artifact with ONE download link, and not as N rows.
+One binary can run on SEVERAL platforms. An Actually Portable Executable is such a binary. It boots natively on Linux, macOS and Windows from one file. The registry publishes it as ONE artifact with ONE download link, and not as N rows.
 
 ```
 PUT __BASE_URL__/api/v1/projects/{project}/releases/{version}/artifacts/ape?platforms=linux/amd64,darwin/arm64,windows/amd64
@@ -88,7 +88,7 @@ PUT __BASE_URL__/api/v1/projects/{project}/releases/{version}/artifacts/ape?plat
 
 Every listed platform then resolves to that artifact. `/{project}?os=darwin&arch=arm64` and `/{project}?os=linux&arch=amd64` redirect to the SAME download URL, with the same digest and ETag. apt, brew, npm and oci still cover every listed platform.
 
-`?kind=`, `X-Artifact-Filename`, `upload_session=` and `upload_sha256=` work exactly as they do on the `{os}/{arch}` endpoint. `kind=docker` and `kind=npm-package` are rejected.
+`kind=docker` and `kind=npm-package` are rejected.
 
 A declaration of MORE THAN ONE platform whose uploaded bytes are not an APE returns 400. Such bytes carry no `MZqFpD` magic. Publish per-platform builds to `/artifacts/{os}/{arch}` instead.
 
@@ -129,7 +129,7 @@ curl -LO "__DL_URL__/myapp?branch=main&os=linux&arch=amd64"
 
 The bare download URL carries no `v=` and no `branch=`. It always resolves the newest build of the project's default branch. An upload from another branch never affects it. This is guaranteed, and buildhost's e2e regression tests cover it. Do not re-verify it per project.
 
-Add `&fmt=` to repackage on the fly. Supported values: `raw`, `tar.gz`, `tar.xz`, `tar.zst`, `zip`.
+Add `&fmt=` to repackage on the fly. Supported values.
 
 ```
 curl -LO "__DL_URL__/myapp?os=linux&arch=amd64&fmt=tar.gz"
@@ -164,7 +164,7 @@ curl -fsSL -H "Authorization: Bearer $TOKEN" __APT_URL__/myapp/install.sh \
   | sudo BUILDHOST_TOKEN=$TOKEN sh
 ```
 
-With a token, the installer adds the authenticated source `__APT_URL__/private` instead. That is ONE repository that lists every public project plus each private project the token can read. A package and its private dependencies resolve from one source line and one auth entry. It answers an anonymous request with a 401 and a Basic challenge. In `/etc/apt/auth.conf.d/`, write `machine __APT_URL__/private`, `login token` and `password $TOKEN`, and keep the scheme on the machine line.
+With a token, the installer adds the authenticated source `__APT_URL__/private` instead. That is ONE repository that lists every public project plus each private project the token can read. A package and its private dependencies resolve from one source line and one auth entry. It answers an anonymous request with a 401 and a Basic challenge.
 
 To set it up by hand instead, see the README. APT reads the armored key at __APT_URL__/myapp/key.asc directly via signed-by, so no gpg step is needed.
 
@@ -175,8 +175,6 @@ A `create_service` project's generated deb also ships a systemd user unit at `/u
 A pre-built `.deb` artifact uploaded as `kind=archive` is served byte-same. Nothing is ever injected into it.
 
 A project can declare its runtime prerequisites as `apt_depends`, in Debian relationship syntax, for example `"bubblewrap | docker.io"`. The generated deb and the Packages entry then carry a `Depends:` line, so `apt-get install` pulls them in. Send the string on release-create (`"apt_depends": "..."`), or on `PATCH __BASE_URL__/api/v1/projects/{project}`. An absent field leaves the stored value untouched. An empty string clears it. A value that is not Debian relationship syntax returns 400 and changes nothing.
-
-The CLI takes `--apt-depends`, and the `buildhost-publish` and `buildhost-create-release` actions take an `apt_depends` input.
 
 A project can also depend on other buildhost projects, as a `depends` list of project names, for example `["ascii-timeline"]`. The Depends line then names each one, the project's `install.sh` also adds each dependency's repository (or, with a token, the authenticated source that lists them all), and the brew formula declares `depends_on "pazer/build/<formula>"`. `apt-get install` and `brew install` therefore install the dependencies too. Send the list on release-create or on the project PATCH. An absent field leaves it untouched, and `[]` clears it. A name that does not resolve, or that the token cannot read, returns 400.
 
@@ -192,14 +190,13 @@ brew install pazer/build/go-toolchain
 
 For a private project, tap the authenticated tap instead. It contains every public formula, plus the private projects the token can read. The token goes in the git config as an HTTP Basic `Authorization` header, scoped to the authenticated tap's URL. Never put it in the tap URL: git then reports a redirect on every fetch, and Homebrew rewrites the tap remote without the token. The authenticated tap replaces the public one under the same name. `brew tap --custom-remote` taps it fresh or repoints an existing public tap, and `brew update-reset` moves the checkout onto its unrelated history.
 
-Installed formulae stay installed. Never run `brew untap --force pazer/build`, which uninstalls every formula from the tap. Also export `HOMEBREW_BUILDHOST_TOKEN`, so the formula's download strategy can authenticate the artifact fetch. The `?token=` query parameter does not work with `brew tap`, because git appends its own path segments after the query string. Here is an example for a private project named `myrepo/myapp`:
+Installed formulae stay installed. Never run `brew untap --force pazer/build`, which uninstalls every formula from the tap. The same git config header authenticates the artifact downloads: a private formula's download strategy reads it from git. `HOMEBREW_BUILDHOST_TOKEN`, when exported, takes precedence. The `?token=` query parameter does not work with `brew tap`, because git appends its own path segments after the query string. Here is an example for a private project named `myrepo/myapp`:
 
 ```
 brew trust "__BREW_URL__/private/tap.git"
 git config --global "http.__BREW_URL__/private/.extraHeader" "Authorization: Basic $(printf 'x:%s' "$TOKEN" | base64 | tr -d '\n')"
 brew tap --custom-remote pazer/build "__BREW_URL__/private/tap.git"
 brew update-reset "$(brew --repository pazer/build)"
-export HOMEBREW_BUILDHOST_TOKEN="$TOKEN"
 brew install pazer/build/myrepo
 ```
 
@@ -285,7 +282,7 @@ A commit ref takes the full 40-hex sha, or any abbreviation of several character
 
 A redirect only ever runs toward the shorter URL. `@<default branch>` 302s to the bare path above, and never the reverse. The original `/myapp/branch/main/x.css` spelling is not going away either. It 302s to whichever URL above names the same file. Every published link therefore keeps resolving.
 
-A project name is slash-namespaced. The bare path's split is therefore resolved by longest match. With projects `org` and `org/repo`, `__SITES_URL__/org/repo` is org/repo's root. It is not the file `repo` under `org`. The `@` form never needs that lookup, because the sigil marks exactly where the project name ends. __SITE_SECTION__
+A project name is slash-namespaced. The bare path's split is therefore resolved by longest match. It is not the file `repo` under `org`. The `@` form never needs that lookup, because the sigil marks exactly where the project name ends. __SITE_SECTION__
 ## REST API reference
 
 API routes are on the main domain. Service-specific routes use subdomains.
@@ -312,6 +309,6 @@ GET    /healthz                                                              hea
 
 - Resolve to a concrete version before you call the static endpoint. It rejects `v=latest` with HTTP 400.
 - An upload larger than server-info's `max_direct_upload_bytes` must use a chunked upload session. See "Publishing with the REST API". The proxy in front of the server rejects a single request that big before it reaches buildhost.
-- For a private project, send the auth token on every request. The APT, npm and OCI endpoints accept it directly. Homebrew needs the authenticated tap plus `HOMEBREW_BUILDHOST_TOKEN`. See "Package managers".
+- For a private project, send the auth token on every request. The APT, npm and OCI endpoints accept it directly. Homebrew needs the authenticated tap, with the token in the git config header. See "Package managers".
 - `GET __BASE_URL__/healthz` returns 200 when the server and its database are reachable. Ask the apex: the service subdomains and the site-domain hosts answer it with 404.
 - The human-readable README is the authoritative reference for configuration, OIDC auto-provisioning, and deployment.

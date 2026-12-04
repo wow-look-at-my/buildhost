@@ -62,7 +62,7 @@ func (h *Handler) tapLineageDir(key string) string {
 // sets its project's formula to that release. That commit comes before the
 // commit of the current tree. Those commits are appended, so a clone still fast-forwards.
 func (h *Handler) refreshTapLineage(r *http.Request, dir string) error {
-	files, names, err := h.buildTap(r)
+	files, names, err := h.buildTap(r, func(path string) ([]byte, bool) { return tipFile(dir, path) })
 	if err != nil {
 		return err
 	}

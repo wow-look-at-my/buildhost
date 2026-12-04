@@ -11,6 +11,7 @@ import (
 
 	"github.com/wow-look-at-my/buildhost/internal/auth"
 	"github.com/wow-look-at-my/buildhost/internal/db"
+	"github.com/wow-look-at-my/buildhost/internal/scratch"
 	"github.com/wow-look-at-my/buildhost/internal/storage"
 )
 
@@ -22,8 +23,7 @@ func init() {
 	auth.OnReady(func() {
 		handler.DB = auth.DB()
 		handler.Store = auth.Store()
-		handler.FetchDomains = auth.SiteFetchDomains()
-		handler.TmpDir = auth.DataDir() + "/tmp"
+		handler.TmpDir = scratch.Root()
 	})
 	// Config-conditional {project}.<site-domain> scheme (see subdomain.go).
 	auth.OnSiteDomain(registerSiteDomainRoutes)
@@ -71,6 +71,20 @@ func (r route) Access() auth.AccessLevel {
 		return auth.WriteAccess
 	}
 	return auth.ReadAccess
+}
+
+// AllowsPublicRead lets requireProject serve a public site branch without a
+// token. A write never qualifies, and neither does a read that names no branch.
+func (r route) AllowsPublicRead(ctx context.Context, database *db.DB, project *db.Project) bool {
+	branch := r.readBranch(ctx, database, project)
+	if branch == "" {
+		return false
+	}
+	site, err := database.GetSite(ctx, project.ID, branch)
+	if err != nil {
+		return false
+	}
+	return site.IsPublic
 }
 
 // BuildVisibility gives a site branch its operator override. With no override,

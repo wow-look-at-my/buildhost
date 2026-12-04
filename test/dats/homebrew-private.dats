@@ -24,9 +24,11 @@ shared:
 				[ "$(git -C "$TAP" log --format=%H -- Formula/myrepo.rb | wc -l)" -ge 2 ] && break
 				sleep 1
 			done
-			HOMEBREW_NO_GITHUB_API=1 HOMEBREW_BUILDHOST_TOKEN="$BUILDHOST_TOKEN" brew version-install pazer/build/myrepo@0.9.0
+			# No HOMEBREW_BUILDHOST_TOKEN: the downloads authenticate with the header the documented flow put in git config.
+			test -z "${HOMEBREW_BUILDHOST_TOKEN:-}"
+			HOMEBREW_NO_GITHUB_API=1 brew version-install pazer/build/myrepo@0.9.0
 			# brew-pubapp is public and depends on the private brew-secret. Only the public one is named here.
-			HOMEBREW_BUILDHOST_TOKEN="$BUILDHOST_TOKEN" brew install pazer/build/brew-pubapp
+			brew install pazer/build/brew-pubapp
 			echo "TAP='$TAP'" > "$ENV_FILE"
 
 setup:

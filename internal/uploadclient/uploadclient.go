@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -28,6 +29,12 @@ const (
 
 // RetryBaseDelay is doubled per retry (1s, 2s, 4s). Var so tests can shorten it.
 var RetryBaseDelay = time.Second
+
+// SessionRestartDelay is the pause before a lost upload starts again. Var so tests can shorten it.
+var SessionRestartDelay = 2 * time.Second
+
+// errSessionLost reports that the server holds no such session.
+var errSessionLost = errors.New("upload session not found on the server")
 
 // Uploader uploads files to a buildhost server's upload endpoints.
 type Uploader struct {
@@ -186,26 +193,53 @@ func (u *Uploader) chunked(method, target string, header map[string]string, f *o
 		return nil, fmt.Errorf("hash %s: %w", f.Name(), err)
 	}
 
-	id, err := u.createSession()
-	if err != nil {
-		return nil, err
-	}
-
 	chunkSize := u.chunkSize()
 	totalChunks := (size + chunkSize - 1) / chunkSize
-	fmt.Fprintf(u.stdout(), "uploading %d MiB in %d chunks of %d MiB\n", size>>20, totalChunks, chunkSize>>20)
+	// A lost session takes its bytes with it, so the file goes again from its first byte.
+	for {
+		id, err := u.createSession()
+		if err != nil {
+			return nil, err
+		}
+		fmt.Fprintf(u.stdout(), "uploading %d MiB in %d chunks of %d MiB\n", size>>20, totalChunks, chunkSize>>20)
 
-	if err := u.sendChunks(id, f, size, totalChunks); err != nil {
+		resp, err := u.sendSession(method, target, header, f, size, totalChunks, id, sum)
+		if err == nil {
+			return resp, nil
+		}
 		u.abortSession(id)
+		if !errors.Is(err, errSessionLost) {
+			return nil, err
+		}
+		fmt.Fprintf(u.stdout(), "upload session %s is gone from the server; sending the file again in a new session\n", id)
+		time.Sleep(SessionRestartDelay)
+	}
+}
+
+// sendSession appends the file to the session and finalizes it.
+func (u *Uploader) sendSession(method, target string, header map[string]string, f *os.File, size, totalChunks int64, id, sum string) (*http.Response, error) {
+	if err := u.sendChunks(id, f, size, totalChunks); err != nil {
 		return nil, err
 	}
-
 	resp, err := u.finalize(method, target, header, id, sum)
 	if err != nil {
-		u.abortSession(id)
 		return nil, err
 	}
+	if resp.StatusCode == http.StatusNotFound && u.sessionGone(id) {
+		resp.Body.Close()
+		return nil, errSessionLost
+	}
 	return resp, nil
+}
+
+// sessionGone reports whether the server answers that it holds no such session.
+func (u *Uploader) sessionGone(id string) bool {
+	resp, err := u.sessionRequest(http.MethodGet, "/api/v1/uploads/"+id, nil)
+	if err != nil {
+		return false
+	}
+	resp.Body.Close()
+	return resp.StatusCode == http.StatusNotFound
 }
 
 // sendChunks appends the file to the session sequentially. Every iteration
@@ -277,6 +311,8 @@ func (u *Uploader) appendChunk(id string, offset int64, chunk io.Reader) (int64,
 	case resp.StatusCode >= 500:
 		// Transient server error: re-read the committed size and resume.
 		return u.sessionSize(id)
+	case resp.StatusCode == http.StatusNotFound:
+		return 0, errSessionLost
 	default:
 		return 0, fmt.Errorf("upload chunk at %d failed: %s: %s", offset, resp.Status, readErrBody(resp))
 	}
@@ -301,6 +337,9 @@ func (u *Uploader) sessionSize(id string) (int64, error) {
 		resp.Body.Close()
 		if resp.StatusCode == http.StatusOK && err == nil && body.Size != nil {
 			return *body.Size, nil
+		}
+		if resp.StatusCode == http.StatusNotFound {
+			return 0, errSessionLost
 		}
 		lastErr = fmt.Errorf("read upload session size: %s", resp.Status)
 	}

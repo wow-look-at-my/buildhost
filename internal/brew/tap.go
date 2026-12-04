@@ -12,17 +12,18 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"sort"
 	"strconv"
 	"strings"
 
-	"github.com/wow-look-at-my/go-containers/set"
 	mmap "github.com/wow-look-at-my/go-mmap"
 
 	"github.com/wow-look-at-my/buildhost/internal/auth"
 	"github.com/wow-look-at-my/buildhost/internal/db"
+	"github.com/wow-look-at-my/buildhost/internal/pkgfail"
 	"github.com/wow-look-at-my/buildhost/internal/repackage"
 )
 
@@ -130,9 +131,9 @@ func tapScopeKey(ctx context.Context) string {
 	return fmt.Sprintf("tok\x00%d\x00%s\x00%d\x00%s", t.ID, t.Name, pid, auth.OIDCProjectFrom(ctx))
 }
 
-// tapVisibleProjects computes the projects the request may see in a tap. Those
-// are every public project, plus -- when the request carries a credential --
-// the private projects that credential can read.
+// tapVisibleProjects computes the projects the request may see in a tap: every
+// public project, plus -- when the request carries a credential -- the private
+// projects. Those projects are ones that credential can read.
 func (h *Handler) tapVisibleProjects(r *http.Request) ([]db.Project, error) {
 	projects, err := h.DB.ListProjects(r.Context())
 	if err != nil {
@@ -149,12 +150,16 @@ func (h *Handler) tapVisibleProjects(r *http.Request) ([]db.Project, error) {
 
 // buildTapFiles assembles the tap's working-tree contents for the request's
 func (h *Handler) buildTapFiles(r *http.Request) (map[string][]byte, error) {
-	files, _, err := h.buildTap(r)
+	files, _, err := h.buildTap(r, nil)
 	return files, err
 }
 
 // buildTap returns the tap's files and the formula name of each project in it.
-func (h *Handler) buildTap(r *http.Request) (map[string][]byte, map[string]string, error) {
+// A project whose formula fails to render keeps the formula prev returns for
+// its path, which is the last one the tap served. A project with no previous
+// formula is left out. Either way the failure is logged and shown on the admin
+// dashboard, and every other project still gets its new formula.
+func (h *Handler) buildTap(r *http.Request, prev func(path string) ([]byte, bool)) (map[string][]byte, map[string]string, error) {
 	visible, err := h.tapVisibleProjects(r)
 	if err != nil {
 		return nil, nil, err
@@ -163,8 +168,10 @@ func (h *Handler) buildTap(r *http.Request) (map[string][]byte, map[string]strin
 		project   db.Project
 		release   db.Release
 		artifacts []db.PlatformArtifact
+		failed    error
 	}
 	var candidates []latest
+	var waits []<-chan struct{}
 	rendered := map[string][]byte{}
 	for _, project := range visible {
 		release, err := h.DB.GetLatestRelease(r.Context(), project.ID)
@@ -178,15 +185,31 @@ func (h *Handler) buildTap(r *http.Request) (map[string][]byte, map[string]strin
 		if err != nil {
 			return nil, nil, err
 		}
-		data, err := h.renderFormula(r, project, *release, artifacts, repackage.BrewFormulaName(project.Name), nil, formulaLatest)
+		data, err := h.renderFormula(r, project, *release, artifacts, repackage.BrewFormulaName(project.Name), nil, formulaTap)
 		if errors.Is(err, db.ErrNotFound) {
 			continue
 		}
-		if err != nil {
-			return nil, nil, err
+		if errors.Is(err, errDigestPending) {
+			waits = append(waits, h.wantLatestDigests(project, *release, artifacts, auth.RequestRootURL(r)))
 		}
-		candidates = append(candidates, latest{project, *release, artifacts})
-		rendered[project.Name] = data
+		candidates = append(candidates, latest{project, *release, artifacts, err})
+		if err == nil {
+			rendered[project.Name] = data
+		}
+	}
+
+	// A digest that builds quickly lands in this refresh.
+	awaitDigests(waits, tapDigestWait)
+	for i := range candidates {
+		c := &candidates[i]
+		if !errors.Is(c.failed, errDigestPending) {
+			continue
+		}
+		data, err := h.renderFormula(r, c.project, c.release, c.artifacts, repackage.BrewFormulaName(c.project.Name), nil, formulaTap)
+		c.failed = err
+		if err == nil {
+			rendered[c.project.Name] = data
+		}
 	}
 
 	projects := make([]string, 0, len(candidates))
@@ -199,17 +222,35 @@ func (h *Handler) buildTap(r *http.Request) (map[string][]byte, map[string]strin
 	renames := map[string]string{}
 	for _, c := range candidates {
 		name := names[c.project.Name]
+		path := "Formula/" + name + ".rb"
 		data := rendered[c.project.Name]
-		folded := repackage.BrewFormulaName(c.project.Name)
-		if name != folded {
+		if c.failed == nil && (name != repackage.BrewFormulaName(c.project.Name) || dependsRenamed(c.project, names)) {
+			data, c.failed = h.renderFormula(r, c.project, c.release, c.artifacts, name, names, formulaTap)
+		}
+		if c.failed != nil {
+			kept := false
+			if prev != nil {
+				data, kept = prev(path)
+			}
+			if errors.Is(c.failed, errDigestPending) {
+				// The latest-digest job records a digest that fails.
+				slog.InfoContext(r.Context(), "brew tap keeps a project's last formula until its digest lands",
+					"project", c.project.Name, "version", c.release.Version, "kept_previous", kept)
+			} else {
+				pkgfail.Record("brew", c.project.Name, "", c.release.Version, c.failed)
+				slog.ErrorContext(r.Context(), "brew tap keeps a project's last formula", "project", c.project.Name,
+					"version", c.release.Version, "kept_previous", kept, "err", c.failed)
+			}
+			if !kept {
+				continue
+			}
+		} else {
+			pkgfail.Clear("brew", c.project.Name, "")
+		}
+		if folded := repackage.BrewFormulaName(c.project.Name); name != folded {
 			renames[folded] = name
 		}
-		if name != folded || dependsRenamed(c.project, names) {
-			if data, err = h.renderFormula(r, c.project, c.release, c.artifacts, name, names, formulaLatest); err != nil {
-				return nil, nil, err
-			}
-		}
-		files["Formula/"+name+".rb"] = data
+		files[path] = data
 	}
 	if len(renames) > 0 {
 		body, err := json.MarshalIndent(renames, "", "  ")
@@ -233,38 +274,9 @@ func (h *Handler) renderFormula(r *http.Request, project db.Project, release db.
 	return io.ReadAll(out.Reader)
 }
 
-// tapFormulaNames maps each project with a formula to its tap formula name. The name is the project's folded name, except for the only formula under a root that
-// has no formula of its own. That formula takes the topmost such root's folded name. A repo whose one binary is not named after it publishes as
-// "<repo>/<binary>", and installs as "<repo>". A root name that another formula already folds to stays with that formula.
+// tapFormulaNames maps each project with a formula to its tap formula name (repackage.BrewTapFormulaNames).
 func tapFormulaNames(projects []string) map[string]string {
-	own := set.New[string]()
-	folded := set.New[string]()
-	nested := map[string]int{}
-	for _, p := range projects {
-		own.Add(p)
-		folded.Add(repackage.BrewFormulaName(p))
-		for i := 1; i < len(p); i++ {
-			if p[i] == '/' {
-				nested[p[:i]]++
-			}
-		}
-	}
-	names := make(map[string]string, len(projects))
-	for _, p := range projects {
-		names[p] = repackage.BrewFormulaName(p)
-		for i := 1; i < len(p); i++ {
-			if p[i] != '/' {
-				continue
-			}
-			root := p[:i]
-			if own.Contains(root) || nested[root] != 1 || folded.Contains(repackage.BrewFormulaName(root)) {
-				continue
-			}
-			names[p] = repackage.BrewFormulaName(root)
-			break
-		}
-	}
-	return names
+	return repackage.BrewTapFormulaNames(projects)
 }
 
 // tapHistoryFormula is one past release's formula, at the path the tap's
@@ -294,17 +306,30 @@ func (h *Handler) tapHistory(r *http.Request, names map[string]string) ([]tapHis
 		if err != nil {
 			return nil, err
 		}
+		latestID := int64(0)
+		if latest, err := h.DB.GetLatestRelease(r.Context(), project.ID); err == nil {
+			latestID = latest.ID
+		} else if !errors.Is(err, db.ErrNotFound) {
+			return nil, err
+		}
 		for _, release := range releases {
 			artifacts, err := h.DB.ListArtifactsByPlatform(r.Context(), release.ID)
 			if err != nil {
 				return nil, err
 			}
-			data, err := h.renderFormula(r, project, release, artifacts, name, names, formulaHistory)
+			// The latest-digest job owns the latest release, so the history filler never queues it.
+			mode := formulaHistory
+			if release.ID == latestID {
+				mode = formulaTap
+			}
+			data, err := h.renderFormula(r, project, release, artifacts, name, names, mode)
 			if errors.Is(err, db.ErrNotFound) || errors.Is(err, errDigestPending) {
 				continue
 			}
 			if err != nil {
-				return nil, err
+				slog.ErrorContext(r.Context(), "brew tap history leaves a release out", "project", project.Name,
+					"version", release.Version, "err", err)
+				continue
 			}
 			history = append(history, tapHistoryFormula{path: "Formula/" + name + ".rb", data: data, releaseID: release.ID})
 		}

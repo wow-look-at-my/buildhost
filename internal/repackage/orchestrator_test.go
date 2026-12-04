@@ -30,6 +30,34 @@ func openTestStore(t *testing.T) *storage.Filesystem {
 	return store
 }
 
+func TestOrchestrator_PublishRelease_RunsThePublishHooks(t *testing.T) {
+	t.Serial("it swaps the publish hooks")
+	d := openTestDB(t)
+	ctx := context.Background()
+
+	proj := &db.Project{Name: "hooked-proj", Versioning: db.VersioningSemver}
+	require.NoError(t, d.CreateProject(ctx, proj))
+	rel := &db.Release{ProjectID: proj.ID, Version: "1.0.0", VersionNum: 1}
+	require.NoError(t, d.CreateRelease(ctx, rel))
+
+	old := publishHooks
+	t.Cleanup(func() { publishHooks = old })
+	publishHooks = nil
+	var got []db.Release
+	OnPublish(func(_ context.Context, p db.Project, r db.Release) {
+		assert.Equal(t, proj.ID, p.ID)
+		stored, err := d.GetRelease(ctx, proj.ID, r.Version)
+		require.NoError(t, err)
+		assert.True(t, stored.Published, "the hook runs after the release is published")
+		got = append(got, r)
+	})
+
+	require.NoError(t, NewOrchestrator(openTestStore(t), d).PublishRelease(ctx, *proj, *rel))
+	require.Len(t, got, 1)
+	assert.Equal(t, rel.ID, got[0].ID)
+	assert.True(t, got[0].Published)
+}
+
 func TestOrchestrator_PublishRelease_NoArtifacts(t *testing.T) {
 	t.Serial()
 	d := openTestDB(t)

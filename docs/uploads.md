@@ -1,10 +1,10 @@
 # Uploads: chunked sessions, fan-out and hash references
 
-`internal/uploads/`, `internal/uploadclient/`, `internal/ociclient/`, and the artifact-upload half of `internal/api/`. Extracted verbatim from CLAUDE.md. Paragraph breaks go at the existing topic boundaries. No wording changed.
+Extracted verbatim from CLAUDE.md. Paragraph breaks go at the existing topic boundaries. No wording changed.
 
 ## Multi-platform fan-out
 
-The artifact upload (`PUT .../artifacts/{os}/{arch}`) supports **multi-platform fan-out**. `expandOSSpec` and `expandArchSpec` in `artifacts.go` implement it. The `{os}` segment takes a single OS, a comma list, or the alias `cosmo`. The aliases `any`, `all` and `universal` mean the same thing, and each expands to linux, darwin and windows. That alias exists for a Cosmopolitan APE binary, which runs everywhere. The `{arch}` segment takes a list, or `any` or `all`, which expand to amd64 and arm64.
+The artifact upload (`PUT .../artifacts/{os}/{arch}`) supports **multi-platform fan-out**. `expandOSSpec` and `expandArchSpec` in `artifacts.go` implement it. The `{os}` segment takes a single OS, a comma list, or the alias `cosmo`. That alias exists for a Cosmopolitan APE binary, which runs everywhere. The `{arch}` segment takes a list, or `any` or `all`, which expand to amd64 and arm64.
 
 `db.NormalizeOS` and `db.NormalizeArch` normalize each element, so the upload accepts the same alias spellings as a download. An invalid, empty or duplicate element answers 400.
 
@@ -58,7 +58,9 @@ Server-info IS read once per publish, for `max_direct_upload_bytes`. That value 
 
 `buildhost-publish` sends its bodies through this module. Every other publish composite drives the CLI, which chunks already. The engine has the same shape as `internal/uploadclient`. It reads `max_direct_upload_bytes` once. It then decides direct or chunked from the file's size, BEFORE anything is sent.
 
-A body past the limit creates a session. The engine appends chunks of 64 MiB. Each append resumes from the size the server reports. The finalize request is the artifact endpoint the publish asked for, sent empty with `?upload_session=` and `?upload_sha256=`. A refused finalize deletes the session, rather than leaving it for the sweeper.
+A body past the limit creates a session. The engine appends chunks of 64 MiB. Each append resumes from the size the server reports. A 404 for the session, at a chunk or at the finalize, means the server restarted and lost it. The engine and `internal/uploadclient` then send the body again in a new session, and say so. The finalize request is the artifact endpoint the publish asked for, sent empty with `?upload_session=` and `?upload_sha256=`.
+
+A refused finalize deletes the session, rather than leaving it for the sweeper.
 
 The module takes a `Body` (size, sha256, `read(offset, length)`) instead of a path. It takes a `Send` instead of a client. It therefore carries no node builtins. The composite keeps ownership of authentication and of the transient-failure retries. `test/actions/upload-chunked.test.ts` drives the engine against a server that speaks the real session protocol.
 
@@ -72,7 +74,7 @@ These are generic chunked upload sessions. A client can deliver an arbitrarily l
 
 **Finalize by reference** is the key move. The `ResolveSessionBody` middleware is wired in `internal/server`, between `Authenticate` and routing. It intercepts any mutating request that carries `?upload_session=<id>` with an empty body. It verifies ownership, and answers 404 otherwise, so there is no existence leak. It verifies the optional `?upload_sha256=` or `X-Upload-SHA256` integrity hash. It then swaps the spool file in as `r.Body`.
 
-Every existing endpoint's routing, project auth, size caps and storage logic therefore runs unchanged.
+The session is consumed on a 2xx response. It is kept for a retry on any other status. A spool lives at `{DataDir}/tmp/uploads/<id>.spool`. It is capped at `BUILDHOST_MAX_UPLOAD_SIZE` **at append time**. It is swept after `BUILDHOST_UPLOAD_SESSION_TTL`, which defaults to 24h. Things sweep: an opportunistic sweep on create, a 15-minute janitor that serve starts, and orphan cleanup at startup.
 
 The session is consumed on a 2xx response. It is kept for a retry on any other status. A spool lives at `{DataDir}/tmp/uploads/<id>.spool`. It is capped at `BUILDHOST_MAX_UPLOAD_SIZE` **at append time**. It is swept after `BUILDHOST_UPLOAD_SESSION_TTL`, which defaults to 24h. Things sweep: an opportunistic sweep on create, a 15-minute janitor that serve starts, and orphan cleanup at startup.
 
@@ -102,7 +104,7 @@ The CLI's `docker-push` engine pushes a locally built OCI image layout to the OC
 
 It uploads every blob larger than the server's advertised `max_direct_upload_bytes` through the OCI chunked upload session. Each `Content-Range` PATCH appends sequentially and stays under the limit. A digest-checked PUT finalizes the blob. An image layer over a fronting proxy's request-body cap therefore publishes, where the one-request-per-blob upload in docker, buildx and crane cannot. Cloudflare's edge answers 413 to a body near 100 MB.
 
-A reaction to a 413 decids sizing. `--chunk-size` only clamps DOWN from the advertised limit. An interrupted chunk resumes from the server's committed size, read from the 416 `Range` header or from the status GET.
+Sizing is decided up front, from the blob size and server-info, and never by a reaction to a 413. `--chunk-size` only clamps DOWN from the advertised limit. An interrupted chunk resumes from the server's committed size, read from the 416 `Range` header or from the status GET.
 
 A blob the registry already has is skipped after a HEAD. A blob small enough for one request still opens a session, because that POST is what asks for a cross-repo mount. It then finalizes with a single PUT that carries the bytes.
 
@@ -120,6 +122,6 @@ An explicitly passed `tags` input skips the compute step fully, byte-identically
 
 ## One artifact covering several platforms
 
-Fan-out answers "N builds that share bytes". The other question is "ONE file that runs on several platforms", which is an APE. `PUT .../artifacts/ape?platforms=linux/amd64,darwin/arm64,windows/amd64` answers it. That endpoint stores ONE artifact row that occupies every named slot. The result is one download link, and not N. The same `kind`, `X-Artifact-Filename`, `upload_session` and `upload_sha256` mechanics apply.
+Fan-out answers "N builds that share bytes". The other question is "ONE file that runs on several platforms", which is an APE. `PUT .../artifacts/ape?platforms=linux/amd64,darwin/arm64,windows/amd64` answers it. That endpoint stores ONE artifact row that occupies every named slot. The result is one download link, and not N.
 
 A multi-platform declaration whose file carries no APE magic is rejected. Depth: `docs/multi-platform-artifacts.md`.

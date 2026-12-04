@@ -97,7 +97,11 @@ func (q *Queries) GetLatestPublishedReleaseOnDefaultBranch(ctx context.Context, 
 
 const getMaxVersionNum = `-- name: GetMaxVersionNum :one
 SELECT CAST(COALESCE(MAX(r.version_num), 0) AS INTEGER) AS max_version_num
-FROM releases r
+FROM (
+    SELECT project_id, version_num FROM releases
+    UNION ALL
+    SELECT project_id, version_num FROM retired_versions
+) r
 JOIN projects p ON p.id = r.project_id
 JOIN (
     SELECT id, versioning,
@@ -111,6 +115,7 @@ WHERE p.id = self.id
 
 // An auto project shares one number line with every auto project of its family: "repo" and each "repo/<binary>".
 // A build numbers the release in "repo" and publishes "repo/<binary>" under that number, so the number must be new in both.
+// A retired version counts too: the number of a deleted release is never given out again.
 func (q *Queries) GetMaxVersionNum(ctx context.Context, id int64) (int64, error) {
 	row := q.db.QueryRowContext(ctx, getMaxVersionNum, id)
 	var max_version_num int64
