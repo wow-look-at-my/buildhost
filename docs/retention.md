@@ -20,7 +20,15 @@ NOTE: there is no standalone repackage-cache eviction. A non-OCI format is regen
 
 ## Deleted branches
 
-The Retention page has a **Deleted branches** card. It runs a separate pass, `RunDeletedBranches` in `internal/retention/deletedbranches.go`, through `GET /api/retention/deleted-branches` (preview) and `POST /api/retention/deleted-branches` (delete, with the same in-flight guard). The pass lists every release older than the recency guard on a branch other than its project's default, for projects with a `github_repo`. It then asks GitHub about each branch through the mirror. `buildhost gc` does not run this pass: only the dashboard does, because the dashboard shows a preview first.
+The Retention page has a **Deleted branches** card. It runs a separate pass in `internal/retention/deletedbranches.go`, in multiple steps. Only the GitHub check runs in the background, and it never deletes.
+
+- `POST /api/retention/deleted-branches/jobs` starts the check (`WatchPlanDeletedBranches`) as a background job. The check asks GitHub about every branch, which takes longer than the admin server's 30-second write timeout. The request returns at once. Only one check runs at a time. A second start gets 409.
+- `GET /api/retention/deleted-branches/jobs/current?since=N` returns the latest check: its state, the branch total, the GitHub request it waits on, and the branch answers from index `N` on. The dashboard polls it each second, adds each answer as it arrives, and shows the full report when the state is `done`. A check outlives the page, so the page shows it again when it opens.
+- `POST /api/retention/deleted-branches/delete` with `{"job_id": N}` deletes, in that request, the builds that finished check `N` listed (`DeleteBranchReleases`). It asks GitHub nothing and has the same in-flight guard. It acts only on the latest check, once per check, and skips a listed release that is already gone.
+
+The check lists every release older than the recency guard on a branch other than its project's default, for projects with a `github_repo`. It then asks GitHub about each branch through the mirror.
+
+`buildhost gc` does not run this pass: only the dashboard does, because the dashboard shows a preview first.
 
 The builds of a gone branch go only after the branch stayed gone for the deleted-branch window. The wait counts from the time GitHub recorded the deletion. `auth.RepoView.Ref` reads that time from the repository's activity log, or from `closed_at` for a pull request ref. A branch that went before buildhost had this pass therefore goes at the first delete, when the window passed since GitHub's time. When GitHub gives no time, the first pass that finds the branch gone records the time in `absent_refs`, and a preview counts as a pass. The builds then go when a later pass finds the branch still gone and the window passed since that time.
 
