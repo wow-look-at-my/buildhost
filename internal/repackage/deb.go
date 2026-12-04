@@ -117,9 +117,13 @@ func (d *Deb) Repackage(ctx context.Context, input Input) (*Output, error) {
 		})
 	}
 	if withService {
+		unit, err := DebServiceUnit(pkgName, firstNonEmpty(input.Project.Description, pkgName), input.Project.ServiceArgs)
+		if err != nil {
+			return nil, err
+		}
 		extraEntries = append(extraEntries, tarEntry{
 			Name: "." + DebServiceUnitPath(pkgName),
-			Data: []byte(DebServiceUnit(pkgName, firstNonEmpty(input.Project.Description, pkgName))),
+			Data: []byte(unit),
 			Mode: 0o644,
 		})
 	}
@@ -310,9 +314,25 @@ func DebServiceUnitPath(pkgName string) string {
 	return "/usr/lib/systemd/user/" + pkgName + ".service"
 }
 
-// DebServiceUnit renders the systemd USER unit shipped when the project
-func DebServiceUnit(pkgName, description string) string {
-	return fmt.Sprintf(debServiceUnitToml, sanitizeControlField(description), pkgName)
+// DebServiceUnit renders the systemd USER unit of a create_service deb.
+// Its ExecStart line passes args to the binary.
+func DebServiceUnit(pkgName, description string, args []string) (string, error) {
+	if err := db.ValidateServiceArgs(args); err != nil {
+		return "", err
+	}
+	var execArgs strings.Builder
+	for _, arg := range args {
+		execArgs.WriteByte(' ')
+		execArgs.WriteString(systemdQuote(arg))
+	}
+	return fmt.Sprintf(debServiceUnitToml, sanitizeControlField(description), pkgName, execArgs.String()), nil
+}
+
+// systemdQuote writes arg as one double-quoted word of an ExecStart line.
+// systemd expands "%" and "$" before it splits the line, so both are doubled.
+func systemdQuote(arg string) string {
+	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`, `$`, `$$`)
+	return `"` + r.Replace(arg) + `"`
 }
 
 type tarEntry struct {

@@ -62,6 +62,8 @@ A project that declares `depends` (see the APT page) gets a `depends_on "pazer/b
 
 A project can declare that its binary runs as a background service. Declare it in the publishing repo's CI. That CI is with `create_service: 'true'` on the `buildhost-create-release` or `buildhost-publish` action. go-toolchain's composite spells that as `autorelease_args: create_service=true`. Every publish asserts the declared value. An absent input leaves the stored setting untouched. An operator can also flip it directly, with `PATCH /api/v1/projects/{project}` and a body of `{"create_service": true}`.
 
+The `service_args` input names the arguments the service starts the binary with, one per line, for example `serve`. The formula's `service do` block and the deb's systemd unit both pass them in order. An empty input leaves the stored list untouched. `PATCH /api/v1/projects/{project}` with `{"service_args": []}` clears it.
+
 Each install format materializes the setting its own way. A Homebrew formula gains a `service do` block. One command activates it, once. It then starts at login, and it survives an upgrade, because the block runs the `opt` path.
 
 ```bash

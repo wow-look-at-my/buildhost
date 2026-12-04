@@ -4,7 +4,7 @@ After=graphical-session.target
 PartOf=graphical-session.target
 
 [Service]
-ExecStart=/usr/bin/%s
+ExecStart=/usr/bin/%s%s
 Restart=on-failure
 
 [Install]

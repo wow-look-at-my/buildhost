@@ -69,6 +69,16 @@ inputs:
       Clear it with PATCH /api/v1/projects/{project} and "depends": [].
     required: false
     default: ''
+  service_args:
+    description: >-
+      The arguments the create_service service starts the binary with, one
+      per line (e.g. 'serve'). The systemd unit's ExecStart and the brew
+      service block pass them in order. The server refuses an argument with
+      a control character, and the step fails. Empty (the default) sends
+      nothing and leaves the stored list untouched. Clear it with PATCH
+      /api/v1/projects/{project} and "service_args": [].
+    required: false
+    default: ''
 
 outputs:
   response:
