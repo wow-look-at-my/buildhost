@@ -13,6 +13,7 @@ CREATE TABLE projects (
     create_service INTEGER NOT NULL DEFAULT 0,
     apt_depends TEXT NOT NULL DEFAULT '',
     depends     TEXT NOT NULL DEFAULT '',
+    service_args TEXT NOT NULL DEFAULT '[]',
     created_at  DATETIME NOT NULL DEFAULT (datetime('now')),
     updated_at  DATETIME NOT NULL DEFAULT (datetime('now'))
 );

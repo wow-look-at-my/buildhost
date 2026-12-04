@@ -40,6 +40,9 @@ sql:
           - column: "site_visibility.mode"
             go_type:
               type: "Visibility"
+          - column: "projects.service_args"
+            go_type:
+              type: "ServiceArgs"
           - column: "projects.versioning"
             go_type:
               type: "Versioning"

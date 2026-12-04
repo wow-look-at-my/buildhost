@@ -92,6 +92,10 @@ func debDigestFingerprint(project *db.Project, a *db.Artifact) string {
 	if project.Depends != "" {
 		inputs = append(inputs, "project-depends="+project.Depends)
 	}
+	if withService && len(project.ServiceArgs) > 0 {
+		args, _ := json.Marshal([]string(project.ServiceArgs))
+		inputs = append(inputs, "service-args="+string(args))
+	}
 	for _, s := range inputs {
 		hsh.Write([]byte(s))
 		hsh.Write([]byte{0})

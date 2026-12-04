@@ -181,22 +181,23 @@ type PackagedArtifact struct {
 }
 
 type Project struct {
-	ID            int64      `json:"id"`
-	Name          string     `json:"name"`
-	Description   string     `json:"description"`
-	Homepage      string     `json:"homepage"`
-	License       string     `json:"license"`
-	IsPrivate     bool       `json:"is_private"`
-	Versioning    Versioning `json:"versioning"`
-	GithubRepo    string     `json:"github_repo"`
-	GithubOwnerID string     `json:"github_owner_id"`
-	GithubRepoID  string     `json:"github_repo_id"`
-	DefaultBranch string     `json:"default_branch"`
-	CreateService bool       `json:"create_service"`
-	AptDepends    string     `json:"apt_depends"`
-	Depends       string     `json:"depends"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
+	ID            int64       `json:"id"`
+	Name          string      `json:"name"`
+	Description   string      `json:"description"`
+	Homepage      string      `json:"homepage"`
+	License       string      `json:"license"`
+	IsPrivate     bool        `json:"is_private"`
+	Versioning    Versioning  `json:"versioning"`
+	GithubRepo    string      `json:"github_repo"`
+	GithubOwnerID string      `json:"github_owner_id"`
+	GithubRepoID  string      `json:"github_repo_id"`
+	DefaultBranch string      `json:"default_branch"`
+	CreateService bool        `json:"create_service"`
+	AptDepends    string      `json:"apt_depends"`
+	Depends       string      `json:"depends"`
+	ServiceArgs   ServiceArgs `json:"service_args"`
+	CreatedAt     time.Time   `json:"created_at"`
+	UpdatedAt     time.Time   `json:"updated_at"`
 }
 
 type ProjectAlias struct {

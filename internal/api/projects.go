@@ -103,6 +103,7 @@ type updateProjectRequest struct {
 	CreateService *bool     `json:"create_service"`
 	AptDepends    *string   `json:"apt_depends"`
 	Depends       *[]string `json:"depends"`
+	ServiceArgs   *[]string `json:"service_args"`
 	// Versioning is decoded only to refuse it.
 	Versioning json.RawMessage `json:"versioning"`
 }
@@ -130,8 +131,14 @@ func (h *Handler) UpdateProjectSettings(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
+	if !validServiceArgs(w, req.ServiceArgs) {
+		return
+	}
 
 	if !h.applyDepends(w, r, project, req.Depends) {
+		return
+	}
+	if !h.applyServiceArgs(w, r, project, req.ServiceArgs) {
 		return
 	}
 	if req.AptDepends != nil && *req.AptDepends != project.AptDepends {
