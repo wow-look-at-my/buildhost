@@ -13,7 +13,6 @@ import (
 	"sync"
 	"time"
 
-
 	"github.com/wow-look-at-my/buildhost/internal/db"
 	"github.com/wow-look-at-my/buildhost/internal/retention"
 )
