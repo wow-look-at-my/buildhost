@@ -102,6 +102,88 @@ func TestGitHubRefPresent_BranchNamedLikeAPullRequest(t *testing.T) {
 	assert.True(t, missing, "the branch exists although there is no pull request 9")
 }
 
+// historyStub answers the activity log of o/r from a map keyed by the ref the
+// request names.
+func historyStub(t *testing.T, activity map[string]string) *[]string {
+	t.Helper()
+	asked := &[]string{}
+	withStubGitHub(t, "", func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/repos/o/r":
+			fmt.Fprint(w, `{"id":1,"default_branch":"main"}`)
+		case "/repos/o/r/activity":
+			*asked = append(*asked, r.URL.RawQuery)
+			body, ok := activity[r.URL.Query().Get("ref")]
+			if !ok {
+				body = `[]`
+			}
+			fmt.Fprint(w, body)
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	return asked
+}
+
+// GitHub's activity log is the proof for a branch that is already gone, and it
+// gives the time the branch went.
+func TestRepoView_Ref_HistoryOfADeletedBranch(t *testing.T) {
+	t.Serial()
+	asked := historyStub(t, map[string]string{
+		"refs/heads/feature/x": `[{"activity_type":"branch_deletion","timestamp":"2026-03-04T05:06:07Z"}]`,
+		"refs/heads/odd":       `[{"activity_type":"push","timestamp":"2026-03-04T05:06:07Z"}]`,
+	})
+	ctx := context.Background()
+	v, err := OpenRepoView(ctx, "o/r")
+	require.NoError(t, err)
+
+	gone, err := v.Ref(ctx, "feature/x")
+	require.NoError(t, err)
+	assert.False(t, gone.Present)
+	assert.True(t, gone.Existed)
+	assert.Equal(t, "2026-03-04T05:06:07Z", gone.GoneSince.UTC().Format("2006-01-02T15:04:05Z"))
+	assert.Equal(t, []string{"ref=refs/heads/feature/x&per_page=1"}, *asked)
+
+	odd, err := v.Ref(ctx, "odd")
+	require.NoError(t, err)
+	assert.True(t, odd.Existed, "any entry proves the branch existed")
+	assert.True(t, odd.GoneSince.IsZero(), "only a deletion entry gives the time")
+
+	label, err := v.Ref(ctx, "nightly")
+	require.NoError(t, err)
+	assert.Equal(t, RefStatus{}, label, "a name with no history is not a deleted branch")
+}
+
+// A closed pull request proves its ref existed, and gives the close time.
+func TestRepoView_Ref_ClosedPullRequest(t *testing.T) {
+	t.Serial()
+	refStub(t, map[string]string{
+		"/repos/o/r":         `{"id":1,"default_branch":"main"}`,
+		"/repos/o/r/pulls/8": `{"state":"closed","closed_at":"2026-02-03T04:05:06Z"}`,
+	})
+	ctx := context.Background()
+	v, err := OpenRepoView(ctx, "o/r")
+	require.NoError(t, err)
+
+	st, err := v.Ref(ctx, "8/merge")
+	require.NoError(t, err)
+	assert.False(t, st.Present)
+	assert.True(t, st.Existed)
+	assert.Equal(t, "2026-02-03T04:05:06Z", st.GoneSince.UTC().Format("2006-01-02T15:04:05Z"))
+}
+
+// An activity log that does not answer says nothing about the branch.
+func TestRepoView_Ref_HistoryErrorIsUnknown(t *testing.T) {
+	t.Serial()
+	refStub(t, map[string]string{"/repos/o/r": `{"id":1,"default_branch":"main"}`})
+	ctx := context.Background()
+	v, err := OpenRepoView(ctx, "o/r")
+	require.NoError(t, err)
+
+	_, err = v.Ref(ctx, "feature/x")
+	assert.Error(t, err, "the stub answers 404 for the activity log")
+}
+
 func TestOpenRepoView_ReportsTheRepositoryID(t *testing.T) {
 	t.Serial()
 	refStub(t, map[string]string{"/repos/o/r": `{"id":4242,"default_branch":"trunk"}`})

@@ -1334,7 +1334,7 @@ const renderRetention = function (d: RetentionData): void {
     html += "</div>";
 
     html += '<div class="card"><h2>Deleted branches</h2>';
-    html += '<p class="muted">Deletes every build on a non-default branch that stayed gone from the project&#39;s repo for the whole deleted-branch window in the policy above. The wait starts at the first check that finds the branch gone, so one check deletes nothing. A branch that comes back starts a new wait. A branch, a tag, or an open pull request with that name keeps its builds. So does any branch GitHub does not answer for, and anything inside the recency guard. A build&#39;s branch is a free label, so a name that is gone counts only when there is proof it was a ref of this repo: a publish whose own GitHub token names that ref, or an earlier check that found it. Any other name is <em>unverified</em> and keeps its builds. The version of a deleted build is never given to another build. Site deployments are not included: a site stores a sanitized branch name, so GitHub cannot confirm it.</p>';
+    html += '<p class="muted">Deletes every build on a non-default branch that stayed gone from the project&#39;s repo for the whole deleted-branch window in the policy above. The wait counts from the time GitHub recorded the branch deleted, so a branch that went long ago can go at the first delete. When GitHub gives no time, the wait starts at the first check that finds the branch gone. A branch that comes back starts a new wait. A branch, a tag, or an open pull request with that name keeps its builds. So does any branch GitHub does not answer for, and anything inside the recency guard. A build&#39;s branch is a free label, so a name that is gone counts only when there is proof it was a ref of this repo: GitHub&#39;s own history of the repo (its activity log for a branch, a closed pull request for a pull request ref), a publish whose own GitHub token names that ref, or an earlier check that found it. Any other name is <em>unverified</em> and keeps its builds. The version of a deleted build is never given to another build. Site deployments are not included: a site stores a sanitized branch name, so GitHub cannot confirm it.</p>';
     html += '<div id="deleted-branches" style="margin-top:16px"></div>';
     html += '<div class="row-actions" style="margin-top:16px">';
     html += '<button class="btn" onclick="App.checkDeletedBranches(this)">Check branches on GitHub</button> ';
@@ -1447,7 +1447,7 @@ const BRANCH_STATE_BADGE: Record<string, string> = { deleted: "danger", absent: 
 // branchNote says when a gone branch was first seen gone, and when its builds can go.
 const branchNote = function (b: RetentionBranch): string {
     if (b.error) return b.error;
-    if (b.state === "unverified") return "not on GitHub, and never proven to be a ref of this repo: builds kept";
+    if (b.state === "unverified") return "not on GitHub, and nothing shows it was ever a ref of this repo: builds kept";
     if (!b.absent_since) return "";
     var note = "gone since " + new Date(b.absent_since).toLocaleDateString();
     if (b.state === "absent") note += ", builds kept until " + new Date(b.delete_after).toLocaleDateString();

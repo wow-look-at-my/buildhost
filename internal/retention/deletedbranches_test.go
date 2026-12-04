@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/wow-look-at-my/buildhost/internal/auth"
 	"github.com/wow-look-at-my/buildhost/internal/db"
 	"github.com/wow-look-at-my/go-containers/set"
 )
@@ -19,6 +20,8 @@ type fakeRefs struct {
 	ids      map[string]string // repo -> the repository id GitHub reports
 	present  set.Set[string]   // repo + ":" + name
 	broken   set.Set[string]   // repo + ":" + name answers an error
+	// deletedAt is GitHub's history: repo + ":" + name was a branch, deleted at that time.
+	deletedAt map[string]time.Time
 }
 
 func (f fakeRefs) Open(_ context.Context, repo string) (RepoRefs, error) {
@@ -36,11 +39,18 @@ type fakeRepo struct {
 func (r fakeRepo) RepoID() string        { return r.f.ids[r.repo] }
 func (r fakeRepo) DefaultBranch() string { return r.f.defaults[r.repo] }
 
-func (r fakeRepo) RefPresent(_ context.Context, name string) (bool, error) {
-	if r.f.broken.Contains(r.repo + ":" + name) {
-		return false, errors.New("GitHub answered 403")
+func (r fakeRepo) Ref(_ context.Context, name string) (auth.RefStatus, error) {
+	key := r.repo + ":" + name
+	if r.f.broken.Contains(key) {
+		return auth.RefStatus{}, errors.New("GitHub answered 403")
 	}
-	return r.f.present.Contains(r.repo + ":" + name), nil
+	if r.f.present.Contains(key) {
+		return auth.RefStatus{Present: true}, nil
+	}
+	if at, ok := r.f.deletedAt[key]; ok {
+		return auth.RefStatus{Existed: true, GoneSince: at}, nil
+	}
+	return auth.RefStatus{}, nil
 }
 
 func linkedProject(t *testing.T, d *db.DB, name, repo, defaultBranch string) *db.Project {
@@ -266,6 +276,59 @@ func TestDeletedBranches_LabelWithNoProofIsNeverDeleted(t *testing.T) {
 		}
 	}
 	for _, key := range keys {
+		ok, _ := store.Exists(ctx, key)
+		assert.True(t, ok)
+	}
+}
+
+// A branch can go before buildhost has any record of it. GitHub's history
+// proves it was a branch and gives the time. The first pass can delete the
+// builds of a branch that went longer ago than the window.
+func TestDeletedBranches_GitHubHistoryProvesABranchDeletedEarlier(t *testing.T) {
+	t.Serial()
+	d, store, _ := setup(t)
+	ctx := context.Background()
+	app := linkedProject(t, d, "app", "o/app", "main")
+	old := putRelease(t, d, store, app.ID, "1", 1, "long-gone", "old")
+	recent := putRelease(t, d, store, app.ID, "2", 2, "just-gone", "recent")
+	untimed := putRelease(t, d, store, app.ID, "3", 3, "no-time", "untimed")
+	label := putRelease(t, d, store, app.ID, "4", 4, "nightly", "label")
+
+	now := clockAt(0)
+	rc := fakeRefs{
+		defaults: map[string]string{"o/app": "main"},
+		deletedAt: map[string]time.Time{
+			"o/app:long-gone": now().Add(-40 * day),
+			"o/app:just-gone": now().Add(-5 * day),
+			"o/app:no-time":   {},
+		},
+	}
+	ret := New(d, store, Config{RecencyGuard: time.Hour, DeletedBranchWindow: 30 * day, Enforce: true})
+	ret.clock = now
+
+	plan, err := ret.PlanDeletedBranches(ctx, rc)
+	require.NoError(t, err)
+	require.Len(t, plan.DeletedBranchReleases, 1, "the preview lists the build before anything deletes it")
+	assert.Equal(t, "long-gone", plan.DeletedBranchReleases[0].Branch)
+
+	rep, err := ret.RunDeletedBranches(ctx, rc)
+	require.NoError(t, err)
+	require.Len(t, rep.DeletedBranchReleases, 1)
+
+	checks := map[string]BranchCheck{}
+	for _, c := range rep.BranchChecks {
+		checks[c.Branch] = c
+	}
+	assert.Equal(t, BranchDeleted, checks["long-gone"].State)
+	assert.Equal(t, BranchAbsent, checks["just-gone"].State)
+	assert.True(t, checks["just-gone"].DeleteAfter.Equal(now().Add(25*day)), "the wait counts from GitHub's deletion time")
+	assert.Equal(t, BranchAbsent, checks["no-time"].State, "with no time from GitHub the wait starts at this pass")
+	assert.True(t, checks["no-time"].AbsentSince.Equal(now()))
+	assert.Equal(t, BranchUnverified, checks["nightly"].State, "GitHub has no history for a label")
+
+	ok, _ := store.Exists(ctx, old)
+	assert.False(t, ok, "the branch went 40 days ago")
+	for _, key := range []string{recent, untimed, label} {
 		ok, _ := store.Exists(ctx, key)
 		assert.True(t, ok)
 	}

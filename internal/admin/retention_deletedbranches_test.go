@@ -11,6 +11,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/wow-look-at-my/buildhost/internal/auth"
 	"github.com/wow-look-at-my/buildhost/internal/db"
 	"github.com/wow-look-at-my/buildhost/internal/retention"
 	"github.com/wow-look-at-my/go-containers/set"
@@ -28,8 +29,8 @@ func (s stubRefs) Open(_ context.Context, repo string) (retention.RepoRefs, erro
 func (stubRefs) RepoID() string        { return "" }
 func (stubRefs) DefaultBranch() string { return "main" }
 
-func (s stubRefs) RefPresent(_ context.Context, name string) (bool, error) {
-	return s.present.Contains(name), nil
+func (s stubRefs) Ref(_ context.Context, name string) (auth.RefStatus, error) {
+	return auth.RefStatus{Present: s.present.Contains(name)}, nil
 }
 
 func TestAdminRetention_DeletedBranches(t *testing.T) {

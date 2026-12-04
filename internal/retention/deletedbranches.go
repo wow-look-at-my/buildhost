@@ -22,7 +22,7 @@ type RefChecker interface {
 type RepoRefs interface {
 	RepoID() string
 	DefaultBranch() string
-	RefPresent(ctx context.Context, name string) (bool, error)
+	Ref(ctx context.Context, name string) (auth.RefStatus, error)
 }
 
 // GitHubRefChecker asks GitHub through the mirror.
@@ -122,15 +122,20 @@ func (r *Retention) deletedBranches(ctx context.Context, rc RefChecker, enforce 
 			case row.GitBranch == ans.refs.DefaultBranch():
 				c.State = BranchDefault
 			default:
-				present, err := ans.refs.RefPresent(ctx, row.GitBranch)
+				st, err := ans.refs.Ref(ctx, row.GitBranch)
 				switch {
 				case err != nil:
 					c.State, c.Error = BranchUnknown, err.Error()
-				case present:
+				case st.Present:
 					c.State = BranchPresent
 				default:
-					known, err := r.db.IsRefKnown(ctx, row.ProjectID, row.GitBranch)
-					if err != nil {
+					known := st.Existed
+					if known {
+						// GitHub's history is proof for a branch that went before buildhost saw it.
+						if err := r.db.MarkRefKnown(ctx, row.ProjectID, row.GitBranch); err != nil {
+							return rep, fmt.Errorf("record known ref: %w", err)
+						}
+					} else if known, err = r.db.IsRefKnown(ctx, row.ProjectID, row.GitBranch); err != nil {
 						return rep, fmt.Errorf("read known ref: %w", err)
 					}
 					if !known {
@@ -138,10 +143,12 @@ func (r *Retention) deletedBranches(ctx context.Context, rc RefChecker, enforce 
 						c.State = BranchUnverified
 						break
 					}
-					// The branch must stay gone for the whole window.
-					since, err := r.db.RefAbsentSince(ctx, row.ProjectID, row.GitBranch, now)
-					if err != nil {
-						return rep, err
+					// The branch must stay gone for the whole window. GitHub's own time counts when it gives one.
+					since := st.GoneSince
+					if since.IsZero() {
+						if since, err = r.db.RefAbsentSince(ctx, row.ProjectID, row.GitBranch, now); err != nil {
+							return rep, err
+						}
 					}
 					c.AbsentSince, c.DeleteAfter = since, since.Add(r.cfg.DeletedBranchWindow)
 					c.State = BranchAbsent
