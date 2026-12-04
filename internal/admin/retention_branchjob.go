@@ -23,12 +23,11 @@ const (
 	branchJobFailed  = "failed"
 )
 
-// branchJob is one run of the deleted-branch pass. Its methods implement
-// retention.Progress.
+// branchJob is one GitHub check of the deleted-branch pass. Its methods
+// implement retention.Progress.
 type branchJob struct {
 	mu         sync.Mutex
 	id         int64
-	enforce    bool
 	state      string
 	startedAt  time.Time
 	finishedAt time.Time
@@ -38,6 +37,9 @@ type branchJob struct {
 	checks     []retention.BranchCheck
 	report     map[string]any
 	err        string
+	// deletable is what the check found deletable. A delete takes it once.
+	deletable []retention.ReleaseRef
+	deleted   bool
 }
 
 func (j *branchJob) Total(n int) {
@@ -59,7 +61,7 @@ func (j *branchJob) Checked(c retention.BranchCheck) {
 	j.mu.Unlock()
 }
 
-func (j *branchJob) finish(report map[string]any, err error) {
+func (j *branchJob) finish(report map[string]any, deletable []retention.ReleaseRef, err error) {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	j.finishedAt = time.Now()
@@ -68,7 +70,25 @@ func (j *branchJob) finish(report map[string]any, err error) {
 		j.state, j.err = branchJobFailed, err.Error()
 		return
 	}
-	j.state, j.report = branchJobDone, report
+	j.state, j.report, j.deletable = branchJobDone, report, deletable
+}
+
+// takeDeletable gives the builds a finished check found deletable, one time.
+func (j *branchJob) takeDeletable() ([]retention.ReleaseRef, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	switch {
+	case j.state == branchJobRunning:
+		return nil, fmt.Errorf("the check is still running")
+	case j.state == branchJobFailed:
+		return nil, fmt.Errorf("the check failed: check the branches again")
+	case j.deleted:
+		return nil, fmt.Errorf("the builds of this check are already deleted: check the branches again")
+	}
+	j.deleted = true
+	refs := j.deletable
+	j.deletable = nil
+	return refs, nil
 }
 
 // snapshot returns the job with the branch answers from index since on. The
@@ -81,8 +101,8 @@ func (j *branchJob) snapshot(since int) map[string]any {
 	}
 	out := map[string]any{
 		"id":          j.id,
-		"enforce":     j.enforce,
 		"state":       j.state,
+		"deleted":     j.deleted,
 		"started_at":  rfc3339OrEmpty(j.startedAt),
 		"finished_at": rfc3339OrEmpty(j.finishedAt),
 		"total":       j.total,
@@ -100,22 +120,9 @@ func (j *branchJob) snapshot(since int) map[string]any {
 }
 
 // apiStartBranchJob (POST /api/retention/deleted-branches/jobs) starts the
-// deleted-branch pass in the background. Body {enforce: bool}: a preview
-// unless enforce is true. Only one pass runs at a time.
+// GitHub check of the deleted-branch pass in the background. The job never
+// deletes. Only one check runs at a time.
 func (s *Server) apiStartBranchJob(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Enforce bool `json:"enforce"`
-	}
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRetentionBody)).Decode(&body); err != nil {
-		http.Error(w, "invalid JSON", http.StatusBadRequest)
-		return
-	}
-	if body.Enforce {
-		if n := InflightWrites(); n > 0 {
-			http.Error(w, fmt.Sprintf("%d write(s) in flight; retry when idle", n), http.StatusConflict)
-			return
-		}
-	}
 	settings, err := s.db.GetRetentionSettings(r.Context())
 	if err != nil {
 		s.retentionError(w, r, err)
@@ -134,7 +141,7 @@ func (s *Server) apiStartBranchJob(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	s.branchJobSeq++
-	job := &branchJob{id: s.branchJobSeq, enforce: body.Enforce, state: branchJobRunning, startedAt: time.Now()}
+	job := &branchJob{id: s.branchJobSeq, state: branchJobRunning, startedAt: time.Now()}
 	s.branchJob = job
 	s.branchJobMu.Unlock()
 
@@ -147,20 +154,61 @@ func (s *Server) apiStartBranchJob(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) runBranchJob(ctx context.Context, job *branchJob, settings db.RetentionSettings) {
-	rep, err := retention.New(s.db, s.store, retention.ConfigFromSettings(settings, job.enforce)).WatchDeletedBranches(ctx, refChecker, job)
+	rep, err := retention.New(s.db, s.store, retention.ConfigFromSettings(settings, false)).WatchPlanDeletedBranches(ctx, refChecker, job)
 	if err != nil {
-		slog.ErrorContext(ctx, "deleted-branch pass failed", "enforce", job.enforce, "err", err)
-		job.finish(nil, err)
+		slog.ErrorContext(ctx, "deleted-branch check failed", "err", err)
+		job.finish(nil, nil, err)
 		return
-	}
-	if job.enforce {
-		slog.Warn("deleted-branch builds removed via admin dashboard",
-			"releases", rep.Releases(), "blobs_freed", rep.BlobsDeleted, "bytes_freed", rep.ReclaimableBytes)
 	}
 	out := reportJSON(rep)
 	// Zero means the pass is off, which an empty branch list alone does not say.
 	out["deleted_branch_days"] = settings.DeletedBranchDays
-	job.finish(out, nil)
+	job.finish(out, rep.DeletedBranchReleases, nil)
+}
+
+// apiDeleteCheckedBranches (POST /api/retention/deleted-branches/delete)
+// deletes the builds that a finished check listed, in this request, and asks
+// GitHub nothing. Body {job_id}: the check the operator looked at. A delete
+// runs once per check.
+func (s *Server) apiDeleteCheckedBranches(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		JobID int64 `json:"job_id"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRetentionBody)).Decode(&body); err != nil {
+		http.Error(w, "invalid JSON", http.StatusBadRequest)
+		return
+	}
+	if n := InflightWrites(); n > 0 {
+		http.Error(w, fmt.Sprintf("%d write(s) in flight; retry when idle", n), http.StatusConflict)
+		return
+	}
+	s.branchJobMu.Lock()
+	job := s.branchJob
+	s.branchJobMu.Unlock()
+	if job == nil || job.id != body.JobID {
+		http.Error(w, "that check is not the latest one: check the branches again", http.StatusConflict)
+		return
+	}
+	refs, err := job.takeDeletable()
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	settings, err := s.db.GetRetentionSettings(r.Context())
+	if err != nil {
+		s.retentionError(w, r, err)
+		return
+	}
+	rep, err := retention.New(s.db, s.store, retention.ConfigFromSettings(settings, true)).DeleteBranchReleases(r.Context(), refs)
+	if err != nil {
+		s.retentionError(w, r, err)
+		return
+	}
+	slog.Warn("deleted-branch builds removed via admin dashboard",
+		"check", job.id, "releases", rep.Releases(), "blobs_freed", rep.BlobsDeleted, "bytes_freed", rep.ReclaimableBytes)
+	out := reportJSON(rep)
+	out["deleted_branch_days"] = settings.DeletedBranchDays
+	s.writeJSON(w, out)
 }
 
 // apiBranchJob (GET /api/retention/deleted-branches/jobs/current?since=N)

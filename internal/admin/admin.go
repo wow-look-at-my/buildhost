@@ -164,6 +164,7 @@ func (s *Server) NewHTTPServer() *http.Server {
 	mux.HandleFunc("POST /api/retention/run", router.Allow, s.apiRunRetention)
 	mux.HandleFunc("POST /api/retention/deleted-branches/jobs", router.Allow, s.apiStartBranchJob)
 	mux.HandleFunc("GET /api/retention/deleted-branches/jobs/current", router.Allow, s.apiBranchJob)
+	mux.HandleFunc("POST /api/retention/deleted-branches/delete", router.Allow, s.apiDeleteCheckedBranches)
 	mux.HandleFunc("GET /api/github-credential", router.Allow, s.apiGitHubCredential)
 	mux.HandleFunc("GET /api/settings", router.Allow, s.apiSettings)
 	mux.HandleFunc("PUT /api/settings/{name}", router.Allow, s.apiSetSetting)

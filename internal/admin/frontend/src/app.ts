@@ -1338,8 +1338,8 @@ const renderRetention = function (d: RetentionData): void {
     html += '<p class="muted">Deletes every build on a non-default branch that stayed gone from the project&#39;s repo for the whole deleted-branch window in the policy above. The wait counts from the time GitHub recorded the branch deleted, so a branch that went long ago can go at the first delete. When GitHub gives no time, the wait starts at the first check that finds the branch gone. A branch that comes back starts a new wait. A branch, a tag, or an open pull request with that name keeps its builds. So does any branch GitHub does not answer for, and anything inside the recency guard. A build&#39;s branch is a free label, so a name that is gone counts only when there is proof it was a ref of this repo: GitHub&#39;s own history of the repo (its activity log for a branch, a closed pull request for a pull request ref), a publish whose own GitHub token names that ref, or an earlier check that found it. Any other name is <em>unverified</em> and keeps its builds. The version of a deleted build is never given to another build. Site deployments are not included: a site stores a sanitized branch name, so GitHub cannot confirm it.</p>';
     html += '<div id="deleted-branches" style="margin-top:16px"></div>';
     html += '<div id="deleted-branches-actions" class="row-actions" style="margin-top:16px">';
-    html += '<button class="btn" onclick="App.checkDeletedBranches()">Check branches on GitHub</button> ';
-    html += '<button class="btn btn-danger" onclick="App.runDeletedBranches()">Delete builds of deleted branches</button>';
+    html += '<button id="deleted-branches-check" class="btn" onclick="App.checkDeletedBranches()">Check branches on GitHub</button> ';
+    html += '<button id="deleted-branches-delete" class="btn btn-danger" disabled title="Check the branches first" onclick="App.runDeletedBranches()">Delete builds the check found</button>';
     html += "</div></div>";
 
     document.getElementById("content")!.innerHTML = html;
@@ -1481,20 +1481,22 @@ const renderDeletedBranches = function (rep: DeletedBranchesReport): void {
 // The pass runs on the server as a job. The page polls it with a cursor and adds each branch answer as GitHub gives it.
 const BRANCH_JOB_POLL_MS = 1000;
 
-// branchJob holds what the page has of the latest job.
-var branchJob: { id: number; branches: RetentionBranch[]; timer: number } | null = null;
+// branchJob holds what the page has of the latest check. deletable is the number of builds a finished check found.
+var branchJob: { id: number; branches: RetentionBranch[]; timer: number; deletable: number } | null = null;
 
+// branchJobButtons enables Delete only for a finished check that found builds to delete.
 const branchJobButtons = function (busy: boolean): void {
-    var btns = document.querySelectorAll<HTMLButtonElement>("#deleted-branches-actions button");
-    for (var i = 0; i < btns.length; i++) btns[i].disabled = busy;
+    var check = document.getElementById("deleted-branches-check") as HTMLButtonElement | null;
+    var del = document.getElementById("deleted-branches-delete") as HTMLButtonElement | null;
+    if (check) check.disabled = busy;
+    if (del) del.disabled = busy || !branchJob || branchJob.deletable === 0;
 };
 
 const renderBranchJobProgress = function (job: DeletedBranchJob, branches: RetentionBranch[]): void {
     var el = document.getElementById("deleted-branches");
     if (!el) return;
-    var verb = job.enforce ? "Deleting builds of deleted branches" : "Checking branches on GitHub";
-    var html = '<p><strong>' + h(verb) + "</strong>: " + h(job.checked) + " of " + h(job.total) + " branches, " + h(job.requests) + " GitHub requests";
-    if (job.total > 0 && job.checked >= job.total) html += job.enforce ? ". Deleting builds..." : ". Finishing...";
+    var html = "<p><strong>Checking branches on GitHub</strong>: " + h(job.checked) + " of " + h(job.total) + " branches, " + h(job.requests) + " GitHub requests";
+    if (job.total > 0 && job.checked >= job.total) html += ". Finishing...";
     else if (job.asking) html += '. Asking about <code>' + h(job.asking) + "</code>...";
     html += "</p>";
     var pct = job.total > 0 ? Math.floor(job.checked * 100 / job.total) : 0;
@@ -1514,7 +1516,7 @@ const branchRow = function (b: RetentionBranch): string {
 
 // showBranchJob renders one poll and schedules the next while the job runs.
 const showBranchJob = function (job: DeletedBranchJob): void {
-    if (!branchJob || branchJob.id !== job.id) branchJob = { id: job.id, branches: [], timer: 0 };
+    if (!branchJob || branchJob.id !== job.id) branchJob = { id: job.id, branches: [], timer: 0, deletable: 0 };
     var mine = branchJob;
     mine.branches = mine.branches.concat(job.branches || []);
     if (job.state === "running") {
@@ -1523,14 +1525,22 @@ const showBranchJob = function (job: DeletedBranchJob): void {
         mine.timer = window.setTimeout(function () { pollBranchJob(mine, job.next); }, BRANCH_JOB_POLL_MS);
         return;
     }
-    branchJobButtons(false);
     if (job.state === "failed") {
+        branchJobButtons(false);
         renderBranchJobProgress(job, mine.branches);
         var el = document.getElementById("deleted-branches");
-        if (el) el.insertAdjacentHTML("afterbegin", '<p class="error">The pass failed: ' + h(job.error) + "</p>");
+        if (el) el.insertAdjacentHTML("afterbegin", '<p class="error">The check failed: ' + h(job.error) + "</p>");
         return;
     }
+    mine.deletable = job.deleted || !job.report ? 0 : job.report.release_count || 0;
+    branchJobButtons(false);
     if (job.report) renderDeletedBranches(job.report);
+    var out = document.getElementById("deleted-branches");
+    if (out) {
+        var when = job.finished_at ? new Date(job.finished_at).toLocaleString() : "";
+        out.insertAdjacentHTML("afterbegin", '<p class="muted">Checked ' + h(when) +
+            (job.deleted ? ". The builds this check found are deleted: check again before another delete." : ". Delete removes the builds listed below and asks GitHub nothing.") + "</p>");
+    }
 };
 
 const pollBranchJob = function (mine: { id: number }, since: number): void {
@@ -1571,17 +1581,13 @@ const attachBranchJob = function (): void {
 
 // startBranchJob never falls back to demo data on a failed request: a fixture
 // would read as what GitHub answered.
-const startBranchJob = function (enforce: boolean): void {
+const checkDeletedBranches = function (): void {
     if (demo) {
         renderDeletedBranches(demoFetch<DeletedBranchesReport>("/retention/deleted-branches"));
         return;
     }
     branchJobButtons(true);
-    fetch("/api/retention/deleted-branches/jobs", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ enforce: enforce })
-    }).then(function (res) {
+    fetch("/api/retention/deleted-branches/jobs", { method: "POST" }).then(function (res) {
         if (!res.ok) return res.text().then(function (t) { throw new Error(t || "HTTP " + res.status); });
         return res.json();
     }).then(function (job: DeletedBranchJob) {
@@ -1594,14 +1600,29 @@ const startBranchJob = function (enforce: boolean): void {
     });
 };
 
-const checkDeletedBranches = function (): void {
-    startBranchJob(false);
-};
-
+// runDeletedBranches deletes, in one request, the builds the finished check
+// listed. It sends no GitHub request.
 const runDeletedBranches = function (): void {
     if (demo) { alert("Could not delete (preview/demo mode has no backend)."); return; }
-    if (!confirm("Permanently delete every build on a non-default branch that GitHub confirms is gone, and reclaim its storage? This cannot be undone.")) return;
-    startBranchJob(true);
+    var job = branchJob;
+    if (!job || job.deletable === 0) return;
+    if (!confirm("Permanently delete the " + job.deletable + " build(s) the last check listed, and reclaim their storage? This cannot be undone.")) return;
+    branchJobButtons(true);
+    fetch("/api/retention/deleted-branches/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ job_id: job.id })
+    }).then(function (res) {
+        if (!res.ok) return res.text().then(function (t) { throw new Error(t || "HTTP " + res.status); });
+        return res.json();
+    }).then(function (rep: DeletedBranchesReport) {
+        job!.deletable = 0;
+        renderDeletedBranches(rep);
+    }).catch(function (e: Error) {
+        alert("Error: " + (e && e.message ? e.message : "request failed"));
+    }).then(function () {
+        branchJobButtons(false);
+    });
 };
 
 // --- Go module proxy ---

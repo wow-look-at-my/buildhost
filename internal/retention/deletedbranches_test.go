@@ -439,3 +439,60 @@ func TestDeletedBranches_ZeroWindowTurnsThePassOff(t *testing.T) {
 	ok, _ := store.Exists(ctx, key)
 	assert.True(t, ok)
 }
+
+// A delete acts on the plan's list alone. It skips a release that changed
+// after the plan, and it asks GitHub nothing.
+func TestDeleteBranchReleases_DeletesWhatThePlanListed(t *testing.T) {
+	t.Serial()
+	d, store, _ := setup(t)
+	ctx := context.Background()
+	app := linkedProject(t, d, "app", "o/app", "main")
+	knownRefs(t, d, app.ID, "gone")
+	doomed := putRelease(t, d, store, app.ID, "1", 1, "gone", "gone-1")
+	moved := putRelease(t, d, store, app.ID, "2", 2, "gone", "gone-2")
+
+	rc := fakeRefs{defaults: map[string]string{"o/app": "main"}, deletedAt: map[string]time.Time{"o/app:gone": time.Unix(0, 0)}}
+	ret := New(d, store, Config{RecencyGuard: time.Hour, DeletedBranchWindow: 24 * time.Hour})
+	ret.clock = clockAt(48 * time.Hour)
+
+	var p countProgress
+	plan, err := ret.WatchPlanDeletedBranches(ctx, rc, &p)
+	require.NoError(t, err)
+	require.Len(t, plan.DeletedBranchReleases, 2)
+	assert.False(t, plan.Enforced)
+	assert.Equal(t, 1, p.total)
+	assert.Equal(t, 2, p.asked, "the repository and the branch")
+	require.Len(t, p.checked, 1)
+	assert.Equal(t, 2, p.checked[0].Releases)
+
+	_, err = d.DB.ExecContext(ctx, "UPDATE releases SET git_branch = 'other' WHERE version = '2'")
+	require.NoError(t, err)
+
+	rep, err := ret.DeleteBranchReleases(ctx, plan.DeletedBranchReleases)
+	require.NoError(t, err)
+	assert.True(t, rep.Enforced)
+	require.Len(t, rep.DeletedBranchReleases, 1)
+	assert.Equal(t, "1", rep.DeletedBranchReleases[0].Version)
+	_, err = d.GetRelease(ctx, app.ID, "1")
+	assert.ErrorIs(t, err, db.ErrNotFound)
+	_, err = d.GetRelease(ctx, app.ID, "2")
+	assert.NoError(t, err, "a release whose branch changed after the plan stays")
+	ok, _ := store.Exists(ctx, doomed)
+	assert.False(t, ok)
+	ok, _ = store.Exists(ctx, moved)
+	assert.True(t, ok)
+
+	rep, err = ret.DeleteBranchReleases(ctx, plan.DeletedBranchReleases)
+	require.NoError(t, err)
+	assert.Empty(t, rep.DeletedBranchReleases, "a release that is gone is skipped")
+}
+
+type countProgress struct {
+	total   int
+	asked   int
+	checked []BranchCheck
+}
+
+func (c *countProgress) Total(n int)             { c.total = n }
+func (c *countProgress) Asking(string)           { c.asked++ }
+func (c *countProgress) Checked(bc BranchCheck)  { c.checked = append(c.checked, bc) }

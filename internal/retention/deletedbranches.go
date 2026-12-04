@@ -4,11 +4,13 @@ package retention
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
 
 	"github.com/wow-look-at-my/buildhost/internal/auth"
+	"github.com/wow-look-at-my/buildhost/internal/db"
 )
 
 // RefChecker opens a GitHub repository. An error means GitHub did not answer
@@ -89,9 +91,33 @@ func (r *Retention) RunDeletedBranches(ctx context.Context, rc RefChecker) (Repo
 	return r.deletedBranches(ctx, rc, r.cfg.Enforce, noProgress{})
 }
 
-// WatchDeletedBranches is RunDeletedBranches, and it reports each step to p.
-func (r *Retention) WatchDeletedBranches(ctx context.Context, rc RefChecker, p Progress) (Report, error) {
-	return r.deletedBranches(ctx, rc, r.cfg.Enforce, p)
+// WatchPlanDeletedBranches is PlanDeletedBranches, and it reports each step to p.
+// It never deletes.
+func (r *Retention) WatchPlanDeletedBranches(ctx context.Context, rc RefChecker, p Progress) (Report, error) {
+	return r.deletedBranches(ctx, rc, false, p)
+}
+
+// DeleteBranchReleases deletes the releases an earlier plan listed, and asks
+// GitHub nothing. A release that is gone, or whose ID now names another
+// release, is skipped.
+func (r *Retention) DeleteBranchReleases(ctx context.Context, refs []ReleaseRef) (Report, error) {
+	rep := Report{Enforced: true}
+	var ids []int64
+	for _, ref := range refs {
+		rel, err := r.db.GetRelease(ctx, ref.ProjectID, ref.Version)
+		if errors.Is(err, db.ErrNotFound) {
+			continue
+		}
+		if err != nil {
+			return rep, fmt.Errorf("read release %s %s: %w", ref.ProjectName, ref.Version, err)
+		}
+		if rel.ID != ref.ID || rel.GitBranch != ref.Branch {
+			continue
+		}
+		rep.DeletedBranchReleases = append(rep.DeletedBranchReleases, ref)
+		ids = append(ids, ref.ID)
+	}
+	return rep, r.evict(ctx, &rep, rep.DeletedBranchReleases, ids, true)
 }
 
 func (r *Retention) deletedBranches(ctx context.Context, rc RefChecker, enforce bool, p Progress) (Report, error) {
