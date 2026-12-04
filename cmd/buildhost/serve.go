@@ -103,7 +103,7 @@ var serveCmd = &cobra.Command{
 		recompress.Set(recomp)
 		defer recomp.Close()
 
-		if err := database.SeedRetentionSettings(context.Background(), cfg.RetentionKeepN, int(cfg.RetentionRecencyGuard.Hours())); err != nil {
+		if err := database.SeedRetentionSettings(context.Background(), cfg.RetentionKeepN, int(cfg.RetentionRecencyGuard.Hours()), cfg.RetentionDeletedBranchDays); err != nil {
 			return fmt.Errorf("seed retention settings: %w", err)
 		}
 

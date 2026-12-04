@@ -5,8 +5,13 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?);
 -- name: GetMaxVersionNum :one
 -- An auto project shares one number line with every auto project of its family: "repo" and each "repo/<binary>".
 -- A build numbers the release in "repo" and publishes "repo/<binary>" under that number, so the number must be new in both.
+-- A retired version counts too: the number of a deleted release is never given out again.
 SELECT CAST(COALESCE(MAX(r.version_num), 0) AS INTEGER) AS max_version_num
-FROM releases r
+FROM (
+    SELECT project_id, version_num FROM releases
+    UNION ALL
+    SELECT project_id, version_num FROM retired_versions
+) r
 JOIN projects p ON p.id = r.project_id
 JOIN (
     SELECT id, versioning,

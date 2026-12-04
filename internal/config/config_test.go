@@ -218,6 +218,25 @@ func TestLoad_DownloadSettingsReadTheDashboardValue(t *testing.T) {
 	assert.Equal(t, 1, c.TrustedProxyHops)
 }
 
+// A window past the bound multiplies into a duration that overflows to a short
+// one, so the seed keeps the default.
+func TestLoadBoundsTheDeletedBranchWindow(t *testing.T) {
+	load := func(v string) int {
+		return loadWith(func(name string) (string, bool) {
+			if name == "BUILDHOST_RETENTION_DELETED_BRANCH_DAYS" {
+				return v, true
+			}
+			return "", false
+		}).RetentionDeletedBranchDays
+	}
+	assert.Equal(t, 7, load("7"))
+	assert.Equal(t, 0, load("0"), "zero turns the pass off")
+	assert.Equal(t, MaxRetentionDeletedBranchDays, load("36500"))
+	assert.Equal(t, 30, load("36501"))
+	assert.Equal(t, 30, load("213504"), "this value overflows to a window of minutes")
+	assert.Equal(t, 30, load("-1"))
+}
+
 // A save of a value that does not parse is refused before it is stored.
 func TestCheckChange_RefusesABadDownloadSetting(t *testing.T) {
 	t.Serial()

@@ -47,6 +47,15 @@ func TestAdminRetention_Update(t *testing.T) {
 	rec = serve(srv, "GET", "/api/retention", nil)
 	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
 	assert.Equal(t, float64(3), got["keep_n"])
+	assert.Equal(t, float64(30), got["deleted_branch_days"], "an omitted window keeps the stored one")
+
+	rec = serve(srv, "PUT", "/api/retention", bytes.NewBufferString(`{"keep_n":3,"recency_hours":6,"deleted_branch_days":7}`))
+	require.Equal(t, 200, rec.Code)
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &got))
+	assert.Equal(t, float64(7), got["deleted_branch_days"])
+
+	rec = serve(srv, "PUT", "/api/retention", bytes.NewBufferString(`{"keep_n":3,"recency_hours":6,"deleted_branch_days":-1}`))
+	assert.Equal(t, 400, rec.Code)
 }
 
 func TestAdminRetention_UpdateValidation(t *testing.T) {
