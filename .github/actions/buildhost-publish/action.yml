@@ -59,6 +59,16 @@ inputs:
       for.
     required: false
     default: ''
+  service_args:
+    description: >-
+      The arguments the create_service service starts the binary with, one
+      per line (e.g. 'serve'). The systemd unit's ExecStart and the brew
+      service block pass them in order. The server refuses an argument with
+      a control character, and the publish fails. Empty (the default) sends
+      nothing and leaves the stored list untouched. Applies to every project
+      this publish creates a release for.
+    required: false
+    default: ''
   default_branch:
     description: >-
       The repo's default branch (e.g. 'main'). When set, the apex "latest"

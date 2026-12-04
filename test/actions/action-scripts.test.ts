@@ -100,6 +100,7 @@ const sampleInputs: Record<string, string> = {
 	create_service: '',
 	apt_depends: 'bubblewrap | docker.io',
 	depends: 'ascii-timeline',
+	service_args: 'serve',
 	default_branch: '',
 	deployment_environment: '',
 	deployment_ref: '',
