@@ -159,7 +159,8 @@ func TestRawPackTimeoutIsRetried(t *testing.T) {
 	packer := &scriptedPacker{release: make(chan struct{})}
 	sh := newTestShaper(t)
 	sh.Pack = packer
-	sh.Limits = func() PackLimits { return PackLimits{Wait: 10 * time.Second, Timeout: 30 * time.Millisecond, Slots: 1} }
+	// The timeout bounds a whole pack, and every pack strips the upload before the packer runs.
+	sh.Limits = func() PackLimits { return PackLimits{Wait: 10 * time.Second, Timeout: 5 * time.Second, Slots: 1} }
 
 	first := f.get(t, sh, "", "", "")
 	requireStatus(t, first)

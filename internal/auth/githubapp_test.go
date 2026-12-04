@@ -99,6 +99,31 @@ func TestGitHubApp_CachesInstallationToken(t *testing.T) {
 
 // When the app is not installed on the repo (installation discovery 404s), the
 // lookup falls back to the static PAT.
+// An installation can cover one repository of an owner and not another. The
+// uncovered one must keep the fallback token after the covered one is read.
+func TestGitHubApp_InstallationIsPerRepository(t *testing.T) {
+	t.Serial()
+	rt := router.New()
+	rt.HandleFunc("GET /repos/acme/covered/installation", router.Allow, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"id":42}`)
+	})
+	rt.HandleFunc("GET /repos/acme/uncovered/installation", router.Allow, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusNotFound)
+	})
+	rt.HandleFunc("POST /app/installations/42/access_tokens", router.Allow, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprint(w, `{"token":"ghs_install","expires_at":"2999-01-01T00:00:00Z"}`)
+	})
+	withStubGitHubApp(t, rt)
+	SetGitHubToken("ghp_fallback")
+
+	ctx := context.Background()
+	assert.Equal(t, "ghp_fallback", bearerForRepo(ctx, "acme", "uncovered"))
+	assert.Equal(t, "ghs_install", bearerForRepo(ctx, "acme", "covered"))
+	assert.Equal(t, "ghp_fallback", bearerForRepo(ctx, "acme", "uncovered"),
+		"the covered repository's installation must not answer for the uncovered one")
+}
+
 func TestGitHubApp_FallsBackToPATWhenNotInstalled(t *testing.T) {
 	t.Serial()
 	var reposAuth string

@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"time"
 
+	"github.com/wow-look-at-my/buildhost/internal/config"
 	"github.com/wow-look-at-my/buildhost/internal/db"
 	"github.com/wow-look-at-my/buildhost/internal/retention"
 )
@@ -36,8 +38,9 @@ func (s *Server) apiRetention(w http.ResponseWriter, r *http.Request) {
 func (s *Server) apiUpdateRetention(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var body struct {
-		KeepN        *int `json:"keep_n"`
-		RecencyHours *int `json:"recency_hours"`
+		KeepN             *int `json:"keep_n"`
+		RecencyHours      *int `json:"recency_hours"`
+		DeletedBranchDays *int `json:"deleted_branch_days"`
 	}
 	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxRetentionBody)).Decode(&body); err != nil {
 		http.Error(w, "invalid JSON", http.StatusBadRequest)
@@ -51,7 +54,22 @@ func (s *Server) apiUpdateRetention(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "keep_n must be 0..100000 and recency_hours 0..87600", http.StatusBadRequest)
 		return
 	}
-	if err := s.db.UpdateRetentionSettings(ctx, *body.KeepN, *body.RecencyHours); err != nil {
+	// An omitted deleted_branch_days carries the stored value forward.
+	current, err := s.db.GetRetentionSettings(ctx)
+	if err != nil {
+		s.retentionError(w, r, err)
+		return
+	}
+	deletedBranchDays := current.DeletedBranchDays
+	if body.DeletedBranchDays != nil {
+		deletedBranchDays = *body.DeletedBranchDays
+	}
+	if deletedBranchDays < 0 || deletedBranchDays > config.MaxRetentionDeletedBranchDays {
+		http.Error(w, "deleted_branch_days must be 0..36500", http.StatusBadRequest)
+		return
+	}
+
+	if err := s.db.UpdateRetentionSettings(ctx, *body.KeepN, *body.RecencyHours, deletedBranchDays); err != nil {
 		s.retentionError(w, r, err)
 		return
 	}
@@ -132,8 +150,8 @@ func (s *Server) apiDeletedBranches(w http.ResponseWriter, r *http.Request) {
 }
 
 // apiRunDeletedBranches (POST /api/retention/deleted-branches) deletes every
-// build older than the recency guard on a non-default branch that GitHub
-// confirms is gone.
+// build on a non-default branch that stayed gone from GitHub for the whole
+// deleted-branch window.
 func (s *Server) apiRunDeletedBranches(w http.ResponseWriter, r *http.Request) {
 	if n := InflightWrites(); n > 0 {
 		http.Error(w, fmt.Sprintf("%d write(s) in flight; retry when idle", n), http.StatusConflict)
@@ -158,7 +176,10 @@ func (s *Server) deletedBranches(w http.ResponseWriter, r *http.Request, enforce
 		slog.Warn("deleted-branch builds removed via admin dashboard",
 			"releases", rep.Releases(), "blobs_freed", rep.BlobsDeleted, "bytes_freed", rep.ReclaimableBytes)
 	}
-	s.writeJSON(w, reportJSON(rep))
+	out := reportJSON(rep)
+	// Zero means the pass is off, which an empty branch list alone does not say.
+	out["deleted_branch_days"] = settings.DeletedBranchDays
+	s.writeJSON(w, out)
 }
 
 func (s *Server) retentionError(w http.ResponseWriter, r *http.Request, err error) {
@@ -168,13 +189,21 @@ func (s *Server) retentionError(w http.ResponseWriter, r *http.Request, err erro
 
 func (s *Server) retentionResponse(settings db.RetentionSettings, preview retention.Report) map[string]any {
 	return map[string]any{
-		"keep_n":        settings.KeepN,
-		"recency_hours": settings.RecencyHours,
+		"keep_n":              settings.KeepN,
+		"recency_hours":       settings.RecencyHours,
+		"deleted_branch_days": settings.DeletedBranchDays,
 		// The background sweeper is deploy-level config the dashboard cannot change.
 		"sweeper_enabled": s.conf().RetentionInterval > 0,
 		"sweeper_enforce": s.conf().RetentionEnforce,
 		"preview":         reportJSON(preview),
 	}
+}
+
+func rfc3339OrEmpty(t time.Time) string {
+	if t.IsZero() {
+		return ""
+	}
+	return t.UTC().Format(time.RFC3339)
 }
 
 func reportJSON(rep retention.Report) map[string]any {
@@ -202,6 +231,8 @@ func reportJSON(rep retention.Report) map[string]any {
 			"state":        c.State,
 			"error":        c.Error,
 			"releases":     c.Releases,
+			"absent_since": rfc3339OrEmpty(c.AbsentSince),
+			"delete_after": rfc3339OrEmpty(c.DeleteAfter),
 		})
 	}
 	return map[string]any{

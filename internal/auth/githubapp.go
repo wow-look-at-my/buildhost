@@ -28,7 +28,7 @@ type githubApp struct {
 	mu        sync.Mutex
 	jwtVal    string
 	jwtExpiry time.Time
-	instCache map[string]instEntry // owner -> installation id
+	instCache map[string]instEntry // owner/repo -> installation id
 	tokCache  map[int64]appTok     // installation id -> access token
 	lastErr   string               // why the last installation token request failed
 }
@@ -175,11 +175,13 @@ func (a *githubApp) installationToken(ctx context.Context, owner, repo string) s
 
 const appInstallationIDTTL = 24 * time.Hour
 
-// installationID resolves (and caches by owner) the installation id covering
+// installationID resolves (and caches by repository) the installation id covering
 func (a *githubApp) installationID(ctx context.Context, owner, repo string) int64 {
+	// An installation can cover only some repositories of an owner, so the key names the repository.
+	key := owner + "/" + repo
 	now := time.Now()
 	a.mu.Lock()
-	if e, ok := a.instCache[owner]; ok && now.Before(e.expiry) {
+	if e, ok := a.instCache[key]; ok && now.Before(e.expiry) {
 		id := e.id
 		a.mu.Unlock()
 		return id
@@ -198,7 +200,7 @@ func (a *githubApp) installationID(ctx context.Context, owner, repo string) int6
 		return 0
 	}
 	a.mu.Lock()
-	a.instCache[owner] = instEntry{id: body.ID, expiry: now.Add(appInstallationIDTTL)}
+	a.instCache[key] = instEntry{id: body.ID, expiry: now.Add(appInstallationIDTTL)}
 	a.mu.Unlock()
 	return body.ID
 }

@@ -12,7 +12,17 @@ import (
 // LatestBranch is the default value of projects.default_branch (see
 const LatestBranch = "master"
 
+// ErrVersionRetired answers a create for the version of a published release that retention deleted.
+var ErrVersionRetired = fmt.Errorf("the version was deleted and is never used again: %w", ErrConflict)
+
 func (d *DB) CreateRelease(ctx context.Context, r *Release) error {
+	retired, err := d.q.CountRetiredVersion(ctx, CountRetiredVersionParams{ProjectID: r.ProjectID, Version: r.Version})
+	if err != nil {
+		return fmt.Errorf("check retired version: %w", err)
+	}
+	if retired != 0 {
+		return fmt.Errorf("release %s: %w", r.Version, ErrVersionRetired)
+	}
 	res, err := d.q.InsertRelease(ctx, InsertReleaseParams{
 		ProjectID:  r.ProjectID,
 		Version:    r.Version,
