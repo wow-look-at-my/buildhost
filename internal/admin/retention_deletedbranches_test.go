@@ -1,12 +1,15 @@
 package admin
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,7 +20,11 @@ import (
 	"github.com/wow-look-at-my/go-containers/set"
 )
 
-type stubRefs struct{ present set.Set[string] }
+type stubRefs struct {
+	present set.Set[string]
+	// gate, when set, holds each Ref call until the test sends on it.
+	gate chan struct{}
+}
 
 func (s stubRefs) Open(_ context.Context, repo string) (retention.RepoRefs, error) {
 	if repo != "o/app" {
@@ -30,7 +37,63 @@ func (stubRefs) RepoID() string        { return "" }
 func (stubRefs) DefaultBranch() string { return "main" }
 
 func (s stubRefs) Ref(_ context.Context, name string) (auth.RefStatus, error) {
+	if s.gate != nil {
+		<-s.gate
+	}
 	return auth.RefStatus{Present: s.present.Contains(name)}, nil
+}
+
+func startBranchJob(t *testing.T, srv *Server, enforce bool) (int, map[string]any) {
+	t.Helper()
+	body, err := json.Marshal(map[string]bool{"enforce": enforce})
+	require.NoError(t, err)
+	rec := serve(srv, "POST", "/api/retention/deleted-branches/jobs", bytes.NewBuffer(body))
+	var out map[string]any
+	if rec.Code == http.StatusAccepted {
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+	}
+	return rec.Code, out
+}
+
+func pollBranchJob(t *testing.T, srv *Server, since int) map[string]any {
+	t.Helper()
+	rec := serve(srv, "GET", "/api/retention/deleted-branches/jobs/current?since="+strconv.Itoa(since), nil)
+	require.Equal(t, 200, rec.Code, rec.Body.String())
+	var out map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+	return out
+}
+
+// runBranchJob starts a pass, waits for it to end, and returns its report.
+func runBranchJob(t *testing.T, srv *Server, enforce bool) map[string]any {
+	t.Helper()
+	code, _ := startBranchJob(t, srv, enforce)
+	require.Equal(t, http.StatusAccepted, code)
+	var snap map[string]any
+	require.Eventually(t, func() bool {
+		snap = pollBranchJob(t, srv, 0)
+		return snap["state"] != branchJobRunning
+	}, 10*time.Second, 5*time.Millisecond)
+	require.Equal(t, branchJobDone, snap["state"], snap["error"])
+	return snap["report"].(map[string]any)
+}
+
+func seedBranchProject(t *testing.T, database *db.DB) *db.Project {
+	t.Helper()
+	ctx := context.Background()
+	p := &db.Project{Name: "app", Versioning: db.VersioningAuto, GithubRepo: "o/app"}
+	require.NoError(t, database.CreateProject(ctx, p))
+	require.NoError(t, database.SetProjectDefaultBranch(ctx, p.ID, "main"))
+	for i, branch := range []string{"main", "live", "gone"} {
+		r := &db.Release{ProjectID: p.ID, Version: branch, VersionNum: int64(i + 1), GitBranch: branch}
+		require.NoError(t, database.CreateRelease(ctx, r))
+		require.NoError(t, database.PublishRelease(ctx, r.ID))
+	}
+	_, err := database.DB.ExecContext(ctx, "UPDATE releases SET created_at = datetime('now', '-40 days')")
+	require.NoError(t, err)
+	// A deletion needs proof that the branch existed in the repository.
+	require.NoError(t, database.MarkRefKnown(ctx, p.ID, "gone"))
+	return p
 }
 
 func TestAdminRetention_DeletedBranches(t *testing.T) {
@@ -42,25 +105,13 @@ func TestAdminRetention_DeletedBranches(t *testing.T) {
 	refChecker = stubRefs{present: set.Of("live")}
 	t.Cleanup(func() { refChecker = prev })
 
-	p := &db.Project{Name: "app", Versioning: db.VersioningAuto, GithubRepo: "o/app"}
-	require.NoError(t, database.CreateProject(ctx, p))
-	require.NoError(t, database.SetProjectDefaultBranch(ctx, p.ID, "main"))
-	for i, branch := range []string{"main", "live", "gone"} {
-		r := &db.Release{ProjectID: p.ID, Version: branch, VersionNum: int64(i + 1), GitBranch: branch}
-		require.NoError(t, database.CreateRelease(ctx, r))
-		require.NoError(t, database.PublishRelease(ctx, r.ID))
-	}
-	_, err := database.DB.ExecContext(ctx, "UPDATE releases SET created_at = datetime('now', '-40 days')")
-	require.NoError(t, err)
+	rec := serve(srv, "GET", "/api/retention/deleted-branches/jobs/current", nil)
+	assert.Equal(t, http.StatusNotFound, rec.Code, "no pass has run yet")
 
-	// A deletion needs proof that the branch existed in the repository.
-	require.NoError(t, database.MarkRefKnown(ctx, p.ID, "gone"))
+	p := seedBranchProject(t, database)
 
 	// The first check finds the branch gone and starts the wait. It lists nothing to delete.
-	rec := serve(srv, "GET", "/api/retention/deleted-branches", nil)
-	require.Equal(t, 200, rec.Code)
-	var first map[string]any
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &first))
+	first := runBranchJob(t, srv, false)
 	assert.Equal(t, float64(0), first["release_count"])
 	for _, b := range first["branches"].([]any) {
 		branch := b.(map[string]any)
@@ -70,18 +121,14 @@ func TestAdminRetention_DeletedBranches(t *testing.T) {
 			assert.NotEmpty(t, branch["delete_after"])
 		}
 	}
-	rec = serve(srv, "POST", "/api/retention/deleted-branches", nil)
-	require.Equal(t, 200, rec.Code)
-	_, err = database.GetRelease(ctx, p.ID, "gone")
+	runBranchJob(t, srv, true)
+	_, err := database.GetRelease(ctx, p.ID, "gone")
 	require.NoError(t, err, "a delete inside the wait removes nothing")
 
 	_, err = database.DB.ExecContext(ctx, "UPDATE absent_refs SET first_absent_at = datetime('now', '-40 days')")
 	require.NoError(t, err)
 
-	rec = serve(srv, "GET", "/api/retention/deleted-branches", nil)
-	require.Equal(t, 200, rec.Code)
-	var plan map[string]any
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &plan))
+	plan := runBranchJob(t, srv, false)
 	assert.Equal(t, false, plan["enforced"])
 	assert.Equal(t, float64(1), plan["release_count"])
 	require.Len(t, plan["branches"], 2)
@@ -91,10 +138,7 @@ func TestAdminRetention_DeletedBranches(t *testing.T) {
 
 	// A zero window turns the pass off: the delete removes nothing.
 	require.NoError(t, database.UpdateRetentionSettings(ctx, 10, 24, 0))
-	rec = serve(srv, "POST", "/api/retention/deleted-branches", nil)
-	require.Equal(t, 200, rec.Code)
-	var off map[string]any
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &off))
+	off := runBranchJob(t, srv, true)
 	assert.Equal(t, float64(0), off["release_count"])
 	assert.Equal(t, float64(0), off["deleted_branch_days"])
 	_, err = database.GetRelease(ctx, p.ID, "gone")
@@ -102,14 +146,11 @@ func TestAdminRetention_DeletedBranches(t *testing.T) {
 	require.NoError(t, database.UpdateRetentionSettings(ctx, 10, 24, 30))
 
 	atomic.AddInt64(&inflightWrites, 1)
-	rec = serve(srv, "POST", "/api/retention/deleted-branches", nil)
+	code, _ := startBranchJob(t, srv, true)
 	atomic.AddInt64(&inflightWrites, -1)
-	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Equal(t, http.StatusConflict, code)
 
-	rec = serve(srv, "POST", "/api/retention/deleted-branches", nil)
-	require.Equal(t, 200, rec.Code)
-	var rep map[string]any
-	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &rep))
+	rep := runBranchJob(t, srv, true)
 	assert.Equal(t, true, rep["enforced"])
 	releases := rep["releases"].([]any)
 	require.Len(t, releases, 1)
@@ -121,4 +162,56 @@ func TestAdminRetention_DeletedBranches(t *testing.T) {
 		_, err = database.GetRelease(ctx, p.ID, v)
 		assert.NoError(t, err, "%s must stay", v)
 	}
+}
+
+// The pass runs after its request returns. Each branch answer shows up while
+// the pass still runs, and a second pass cannot start beside it.
+func TestAdminRetention_DeletedBranchJobIsLive(t *testing.T) {
+	t.Serial()
+	srv, database := newTestServer(t)
+
+	gate := make(chan struct{})
+	prev := refChecker
+	refChecker = stubRefs{present: set.Of("live"), gate: gate}
+	t.Cleanup(func() { refChecker = prev })
+	seedBranchProject(t, database)
+
+	code, started := startBranchJob(t, srv, false)
+	require.Equal(t, http.StatusAccepted, code, "the start returns before GitHub answers")
+	assert.Equal(t, branchJobRunning, started["state"])
+
+	code, _ = startBranchJob(t, srv, false)
+	assert.Equal(t, http.StatusConflict, code, "one pass at a time")
+
+	// The pass sorts branches by name, so "gone" is the first Ref call.
+	gate <- struct{}{}
+	var snap map[string]any
+	require.Eventually(t, func() bool {
+		snap = pollBranchJob(t, srv, 0)
+		return snap["checked"] == float64(1)
+	}, 10*time.Second, 5*time.Millisecond)
+	assert.Equal(t, branchJobRunning, snap["state"])
+	assert.Equal(t, float64(2), snap["total"])
+	require.Len(t, snap["branches"], 1)
+	assert.Equal(t, "gone", snap["branches"].([]any)[0].(map[string]any)["branch"])
+	assert.Equal(t, float64(1), snap["next"])
+	require.Eventually(t, func() bool {
+		snap = pollBranchJob(t, srv, 1)
+		return snap["asking"] == "o/app live"
+	}, 10*time.Second, 5*time.Millisecond, "the job names the request it waits on")
+	assert.Equal(t, float64(3), snap["requests"], "the repository plus two branches")
+
+	gate <- struct{}{}
+	require.Eventually(t, func() bool {
+		snap = pollBranchJob(t, srv, 1)
+		return snap["state"] == branchJobDone
+	}, 10*time.Second, 5*time.Millisecond)
+	require.Len(t, snap["branches"], 1, "since skips the answers the caller holds")
+	assert.Equal(t, "live", snap["branches"].([]any)[0].(map[string]any)["branch"])
+	assert.NotEmpty(t, snap["finished_at"])
+	assert.Equal(t, "", snap["asking"])
+	require.Len(t, snap["report"].(map[string]any)["branches"], 2)
+
+	rec := serve(srv, "GET", "/api/retention/deleted-branches/jobs/current?since=x", nil)
+	assert.Equal(t, http.StatusBadRequest, rec.Code)
 }

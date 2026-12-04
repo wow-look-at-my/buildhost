@@ -142,46 +142,6 @@ func (s *Server) apiRunRetention(w http.ResponseWriter, r *http.Request) {
 // refChecker answers which branches GitHub still holds. Tests replace it.
 var refChecker retention.RefChecker = retention.GitHubRefChecker{}
 
-// apiDeletedBranches (GET /api/retention/deleted-branches) previews the
-// deleted-branch pass: every non-default branch build, with what GitHub said
-// about its branch.
-func (s *Server) apiDeletedBranches(w http.ResponseWriter, r *http.Request) {
-	s.deletedBranches(w, r, false)
-}
-
-// apiRunDeletedBranches (POST /api/retention/deleted-branches) deletes every
-// build on a non-default branch that stayed gone from GitHub for the whole
-// deleted-branch window.
-func (s *Server) apiRunDeletedBranches(w http.ResponseWriter, r *http.Request) {
-	if n := InflightWrites(); n > 0 {
-		http.Error(w, fmt.Sprintf("%d write(s) in flight; retry when idle", n), http.StatusConflict)
-		return
-	}
-	s.deletedBranches(w, r, true)
-}
-
-func (s *Server) deletedBranches(w http.ResponseWriter, r *http.Request, enforce bool) {
-	ctx := r.Context()
-	settings, err := s.db.GetRetentionSettings(ctx)
-	if err != nil {
-		s.retentionError(w, r, err)
-		return
-	}
-	rep, err := retention.New(s.db, s.store, retention.ConfigFromSettings(settings, enforce)).RunDeletedBranches(ctx, refChecker)
-	if err != nil {
-		s.retentionError(w, r, err)
-		return
-	}
-	if enforce {
-		slog.Warn("deleted-branch builds removed via admin dashboard",
-			"releases", rep.Releases(), "blobs_freed", rep.BlobsDeleted, "bytes_freed", rep.ReclaimableBytes)
-	}
-	out := reportJSON(rep)
-	// Zero means the pass is off, which an empty branch list alone does not say.
-	out["deleted_branch_days"] = settings.DeletedBranchDays
-	s.writeJSON(w, out)
-}
-
 func (s *Server) retentionError(w http.ResponseWriter, r *http.Request, err error) {
 	slog.Error("admin api error", "err", err, "path", r.URL.Path)
 	http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -222,8 +182,22 @@ func reportJSON(rep retention.Report) map[string]any {
 	add(rep.EvictedReleases, "keep-n")
 	add(rep.AbandonedReleases, "abandoned")
 	add(rep.DeletedBranchReleases, "deleted-branch")
-	branches := make([]map[string]any, 0, len(rep.BranchChecks))
-	for _, c := range rep.BranchChecks {
+	return map[string]any{
+		"branches":          branchChecksJSON(rep.BranchChecks),
+		"enforced":          rep.Enforced,
+		"release_count":     rep.Releases(),
+		"keep_n_count":      len(rep.EvictedReleases),
+		"abandoned_count":   len(rep.AbandonedReleases),
+		"blobs":             rep.BlobsDeleted,
+		"blobs_retained":    rep.BlobsRetained,
+		"reclaimable_bytes": rep.ReclaimableBytes,
+		"releases":          releases,
+	}
+}
+
+func branchChecksJSON(checks []retention.BranchCheck) []map[string]any {
+	branches := make([]map[string]any, 0, len(checks))
+	for _, c := range checks {
 		branches = append(branches, map[string]any{
 			"project_name": c.ProjectName,
 			"github_repo":  c.GithubRepo,
@@ -235,15 +209,5 @@ func reportJSON(rep retention.Report) map[string]any {
 			"delete_after": rfc3339OrEmpty(c.DeleteAfter),
 		})
 	}
-	return map[string]any{
-		"branches":          branches,
-		"enforced":          rep.Enforced,
-		"release_count":     rep.Releases(),
-		"keep_n_count":      len(rep.EvictedReleases),
-		"abandoned_count":   len(rep.AbandonedReleases),
-		"blobs":             rep.BlobsDeleted,
-		"blobs_retained":    rep.BlobsRetained,
-		"reclaimable_bytes": rep.ReclaimableBytes,
-		"releases":          releases,
-	}
+	return branches
 }

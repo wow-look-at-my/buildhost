@@ -20,6 +20,7 @@ import type {
     RegistriesData,
     ReleaseData,
     DeletedBranchesReport,
+    DeletedBranchJob,
     RetentionBranch,
     RetentionData,
     RetentionInventory,
@@ -1336,12 +1337,13 @@ const renderRetention = function (d: RetentionData): void {
     html += '<div class="card"><h2>Deleted branches</h2>';
     html += '<p class="muted">Deletes every build on a non-default branch that stayed gone from the project&#39;s repo for the whole deleted-branch window in the policy above. The wait counts from the time GitHub recorded the branch deleted, so a branch that went long ago can go at the first delete. When GitHub gives no time, the wait starts at the first check that finds the branch gone. A branch that comes back starts a new wait. A branch, a tag, or an open pull request with that name keeps its builds. So does any branch GitHub does not answer for, and anything inside the recency guard. A build&#39;s branch is a free label, so a name that is gone counts only when there is proof it was a ref of this repo: GitHub&#39;s own history of the repo (its activity log for a branch, a closed pull request for a pull request ref), a publish whose own GitHub token names that ref, or an earlier check that found it. Any other name is <em>unverified</em> and keeps its builds. The version of a deleted build is never given to another build. Site deployments are not included: a site stores a sanitized branch name, so GitHub cannot confirm it.</p>';
     html += '<div id="deleted-branches" style="margin-top:16px"></div>';
-    html += '<div class="row-actions" style="margin-top:16px">';
-    html += '<button class="btn" onclick="App.checkDeletedBranches(this)">Check branches on GitHub</button> ';
-    html += '<button class="btn btn-danger" onclick="App.runDeletedBranches(this)">Delete builds of deleted branches</button>';
+    html += '<div id="deleted-branches-actions" class="row-actions" style="margin-top:16px">';
+    html += '<button class="btn" onclick="App.checkDeletedBranches()">Check branches on GitHub</button> ';
+    html += '<button class="btn btn-danger" onclick="App.runDeletedBranches()">Delete builds of deleted branches</button>';
     html += "</div></div>";
 
     document.getElementById("content")!.innerHTML = html;
+    attachBranchJob();
 
     var form = document.getElementById("retention-form");
     if (form) {
@@ -1471,45 +1473,135 @@ const renderDeletedBranches = function (rep: DeletedBranchesReport): void {
             ? "The deleted-branch window is 0, so this pass is off"
             : "No non-default branch builds outside the recency guard") + "</td></tr>";
     }
-    for (var i = 0; i < branches.length; i++) {
-        var b = branches[i];
-        html += "<tr><td><a href='#/projects/" + h(b.project_name) + "'>" + h(b.project_name) + "</a></td>";
-        html += "<td>" + h(b.github_repo) + "</td><td>" + h(b.branch) + "</td><td>" + h(b.releases) + "</td>";
-        var note = branchNote(b);
-        html += "<td>" + badge(BRANCH_STATE_BADGE[b.state] || "neutral", b.state) + (note ? ' <span class="muted">' + h(note) + "</span>" : "") + "</td></tr>";
-    }
+    for (var i = 0; i < branches.length; i++) html += branchRow(branches[i]);
     html += "</tbody></table>";
     el.innerHTML = html;
 };
 
-// deletedBranchesRequest never falls back to demo data on a failed request:
-// a fixture would read as what GitHub answered.
-const deletedBranchesRequest = function (btn: HTMLButtonElement, method: string, busy: string): void {
-    var orig = btn.textContent;
-    btn.disabled = true;
-    btn.textContent = busy;
-    var req: Promise<DeletedBranchesReport> = demo
-        ? Promise.resolve().then(function () { return demoFetch<DeletedBranchesReport>("/retention/deleted-branches"); })
-        : fetch("/api/retention/deleted-branches", { method: method }).then(function (res) {
-            if (!res.ok) return res.text().then(function (t) { throw new Error(t || "HTTP " + res.status); });
-            return res.json();
-        });
-    req.then(renderDeletedBranches).catch(function (e: Error) {
-        alert("Error: " + (e && e.message ? e.message : "request failed"));
-    }).then(function () {
-        btn.textContent = orig;
-        btn.disabled = false;
+// The pass runs on the server as a job. The page polls it with a cursor and adds each branch answer as GitHub gives it.
+const BRANCH_JOB_POLL_MS = 1000;
+
+// branchJob holds what the page has of the latest job.
+var branchJob: { id: number; branches: RetentionBranch[]; timer: number } | null = null;
+
+const branchJobButtons = function (busy: boolean): void {
+    var btns = document.querySelectorAll<HTMLButtonElement>("#deleted-branches-actions button");
+    for (var i = 0; i < btns.length; i++) btns[i].disabled = busy;
+};
+
+const renderBranchJobProgress = function (job: DeletedBranchJob, branches: RetentionBranch[]): void {
+    var el = document.getElementById("deleted-branches");
+    if (!el) return;
+    var verb = job.enforce ? "Deleting builds of deleted branches" : "Checking branches on GitHub";
+    var html = '<p><strong>' + h(verb) + "</strong>: " + h(job.checked) + " of " + h(job.total) + " branches, " + h(job.requests) + " GitHub requests";
+    if (job.total > 0 && job.checked >= job.total) html += job.enforce ? ". Deleting builds..." : ". Finishing...";
+    else if (job.asking) html += '. Asking about <code>' + h(job.asking) + "</code>...";
+    html += "</p>";
+    var pct = job.total > 0 ? Math.floor(job.checked * 100 / job.total) : 0;
+    html += '<progress max="100" value="' + pct + '" style="width:100%"></progress>';
+    html += '<table class="data-table"><thead><tr><th>Project</th><th>Repo</th><th>Branch</th><th>Builds</th><th>GitHub</th></tr></thead><tbody>';
+    for (var i = 0; i < branches.length; i++) html += branchRow(branches[i]);
+    html += "</tbody></table>";
+    el.innerHTML = html;
+};
+
+const branchRow = function (b: RetentionBranch): string {
+    var note = branchNote(b);
+    return "<tr><td><a href='#/projects/" + h(b.project_name) + "'>" + h(b.project_name) + "</a></td>" +
+        "<td>" + h(b.github_repo) + "</td><td>" + h(b.branch) + "</td><td>" + h(b.releases) + "</td>" +
+        "<td>" + badge(BRANCH_STATE_BADGE[b.state] || "neutral", b.state) + (note ? ' <span class="muted">' + h(note) + "</span>" : "") + "</td></tr>";
+};
+
+// showBranchJob renders one poll and schedules the next while the job runs.
+const showBranchJob = function (job: DeletedBranchJob): void {
+    if (!branchJob || branchJob.id !== job.id) branchJob = { id: job.id, branches: [], timer: 0 };
+    var mine = branchJob;
+    mine.branches = mine.branches.concat(job.branches || []);
+    if (job.state === "running") {
+        branchJobButtons(true);
+        renderBranchJobProgress(job, mine.branches);
+        mine.timer = window.setTimeout(function () { pollBranchJob(mine, job.next); }, BRANCH_JOB_POLL_MS);
+        return;
+    }
+    branchJobButtons(false);
+    if (job.state === "failed") {
+        renderBranchJobProgress(job, mine.branches);
+        var el = document.getElementById("deleted-branches");
+        if (el) el.insertAdjacentHTML("afterbegin", '<p class="error">The pass failed: ' + h(job.error) + "</p>");
+        return;
+    }
+    if (job.report) renderDeletedBranches(job.report);
+};
+
+const pollBranchJob = function (mine: { id: number }, since: number): void {
+    if (branchJob !== mine || !document.getElementById("deleted-branches")) return;
+    fetch("/api/retention/deleted-branches/jobs/current?since=" + since).then(function (res) {
+        if (!res.ok) return res.text().then(function (t) { throw new Error(t || "HTTP " + res.status); });
+        return res.json();
+    }).then(function (job: DeletedBranchJob) {
+        if (branchJob !== mine) return;
+        showBranchJob(job);
+    }).catch(function (e: Error) {
+        // A dropped poll does not stop the job on the server. The next poll asks again.
+        var el = document.getElementById("deleted-branches");
+        if (el && !el.querySelector(".poll-error")) {
+            el.insertAdjacentHTML("afterbegin", '<p class="error poll-error">Lost contact with the server: ' +
+                h(e && e.message ? e.message : "request failed") + ". Retrying...</p>");
+        }
+        if (branchJob === mine) branchJob.timer = window.setTimeout(function () { pollBranchJob(mine, since); }, BRANCH_JOB_POLL_MS);
     });
 };
 
-const checkDeletedBranches = function (btn: HTMLButtonElement): void {
-    deletedBranchesRequest(btn, "GET", "Asking GitHub...");
+// attachBranchJob shows the latest job when the page opens, and follows it if it still runs.
+const attachBranchJob = function (): void {
+    if (demo) return;
+    if (branchJob) window.clearTimeout(branchJob.timer);
+    branchJob = null;
+    fetch("/api/retention/deleted-branches/jobs/current?since=0").then(function (res) {
+        if (res.status === 404) return null;
+        if (!res.ok) return res.text().then(function (t) { throw new Error(t || "HTTP " + res.status); });
+        return res.json();
+    }).then(function (job: DeletedBranchJob | null) {
+        if (job) showBranchJob(job);
+    }).catch(function (e: Error) {
+        var el = document.getElementById("deleted-branches");
+        if (el) el.innerHTML = '<p class="error">Could not read the last deleted-branch pass: ' + h(e && e.message ? e.message : "request failed") + "</p>";
+    });
 };
 
-const runDeletedBranches = function (btn: HTMLButtonElement): void {
+// startBranchJob never falls back to demo data on a failed request: a fixture
+// would read as what GitHub answered.
+const startBranchJob = function (enforce: boolean): void {
+    if (demo) {
+        renderDeletedBranches(demoFetch<DeletedBranchesReport>("/retention/deleted-branches"));
+        return;
+    }
+    branchJobButtons(true);
+    fetch("/api/retention/deleted-branches/jobs", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ enforce: enforce })
+    }).then(function (res) {
+        if (!res.ok) return res.text().then(function (t) { throw new Error(t || "HTTP " + res.status); });
+        return res.json();
+    }).then(function (job: DeletedBranchJob) {
+        if (branchJob) window.clearTimeout(branchJob.timer);
+        branchJob = null;
+        showBranchJob(job);
+    }).catch(function (e: Error) {
+        branchJobButtons(false);
+        alert("Error: " + (e && e.message ? e.message : "request failed"));
+    });
+};
+
+const checkDeletedBranches = function (): void {
+    startBranchJob(false);
+};
+
+const runDeletedBranches = function (): void {
     if (demo) { alert("Could not delete (preview/demo mode has no backend)."); return; }
     if (!confirm("Permanently delete every build on a non-default branch that GitHub confirms is gone, and reclaim its storage? This cannot be undone.")) return;
-    deletedBranchesRequest(btn, "POST", "Deleting...");
+    startBranchJob(true);
 };
 
 // --- Go module proxy ---

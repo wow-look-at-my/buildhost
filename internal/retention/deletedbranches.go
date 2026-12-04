@@ -61,20 +61,43 @@ type BranchCheck struct {
 	DeleteAfter time.Time
 }
 
+// Progress receives the deleted-branch pass as it runs. The pass calls it from
+// its own goroutine, one call at a time.
+type Progress interface {
+	// Total gives the number of branches the pass checks. It comes before any other call.
+	Total(branches int)
+	// Asking names the GitHub request the pass sends next.
+	Asking(what string)
+	// Checked gives the final answer for one branch.
+	Checked(c BranchCheck)
+}
+
+type noProgress struct{}
+
+func (noProgress) Total(int)           {}
+func (noProgress) Asking(string)       {}
+func (noProgress) Checked(BranchCheck) {}
+
 // PlanDeletedBranches computes what RunDeletedBranches would delete.
 func (r *Retention) PlanDeletedBranches(ctx context.Context, rc RefChecker) (Report, error) {
-	return r.deletedBranches(ctx, rc, false)
+	return r.deletedBranches(ctx, rc, false, noProgress{})
 }
 
 // RunDeletedBranches deletes every release past the recency guard on a
 // non-default branch.
 func (r *Retention) RunDeletedBranches(ctx context.Context, rc RefChecker) (Report, error) {
-	return r.deletedBranches(ctx, rc, r.cfg.Enforce)
+	return r.deletedBranches(ctx, rc, r.cfg.Enforce, noProgress{})
 }
 
-func (r *Retention) deletedBranches(ctx context.Context, rc RefChecker, enforce bool) (Report, error) {
+// WatchDeletedBranches is RunDeletedBranches, and it reports each step to p.
+func (r *Retention) WatchDeletedBranches(ctx context.Context, rc RefChecker, p Progress) (Report, error) {
+	return r.deletedBranches(ctx, rc, r.cfg.Enforce, p)
+}
+
+func (r *Retention) deletedBranches(ctx context.Context, rc RefChecker, enforce bool, p Progress) (Report, error) {
 	rep := Report{Enforced: enforce}
 	if r.cfg.DeletedBranchWindow <= 0 {
+		p.Total(0)
 		return rep, nil
 	}
 	now := r.clock()
@@ -82,6 +105,11 @@ func (r *Retention) deletedBranches(ctx context.Context, rc RefChecker, enforce 
 	if err != nil {
 		return rep, fmt.Errorf("list non-default branch releases: %w", err)
 	}
+	counts := map[string]int{} // project + branch -> number of releases
+	for _, row := range rows {
+		counts[row.ProjectName+"\x00"+row.GitBranch]++
+	}
+	p.Total(len(counts))
 
 	type repoAnswer struct {
 		refs RepoRefs
@@ -98,6 +126,7 @@ func (r *Retention) deletedBranches(ctx context.Context, rc RefChecker, enforce 
 		if !seen {
 			ans, ok := repos[row.GithubRepo]
 			if !ok {
+				p.Asking(row.GithubRepo)
 				refs, err := rc.Open(ctx, row.GithubRepo)
 				ans = repoAnswer{refs: refs, err: err}
 				repos[row.GithubRepo] = ans
@@ -111,7 +140,7 @@ func (r *Retention) deletedBranches(ctx context.Context, rc RefChecker, enforce 
 				pin = p.GithubRepoID
 				pinned[row.ProjectID] = pin
 			}
-			c := BranchCheck{ProjectName: row.ProjectName, GithubRepo: row.GithubRepo, Branch: row.GitBranch}
+			c := BranchCheck{ProjectName: row.ProjectName, GithubRepo: row.GithubRepo, Branch: row.GitBranch, Releases: counts[key]}
 			switch {
 			case ans.err != nil:
 				c.State, c.Error = BranchUnknown, ans.err.Error()
@@ -122,6 +151,7 @@ func (r *Retention) deletedBranches(ctx context.Context, rc RefChecker, enforce 
 			case row.GitBranch == ans.refs.DefaultBranch():
 				c.State = BranchDefault
 			default:
+				p.Asking(row.GithubRepo + " " + row.GitBranch)
 				st, err := ans.refs.Ref(ctx, row.GitBranch)
 				switch {
 				case err != nil:
@@ -174,8 +204,8 @@ func (r *Retention) deletedBranches(ctx context.Context, rc RefChecker, enforce 
 			i = len(rep.BranchChecks)
 			checks[key] = i
 			rep.BranchChecks = append(rep.BranchChecks, c)
+			p.Checked(c)
 		}
-		rep.BranchChecks[i].Releases++
 		if rep.BranchChecks[i].State == BranchDeleted {
 			rep.DeletedBranchReleases = append(rep.DeletedBranchReleases,
 				ReleaseRef{ID: row.ID, ProjectID: row.ProjectID, ProjectName: row.ProjectName, Branch: row.GitBranch, Version: row.Version})
