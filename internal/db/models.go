@@ -195,6 +195,7 @@ type Project struct {
 	CreateService bool       `json:"create_service"`
 	AptDepends    string     `json:"apt_depends"`
 	Depends       string     `json:"depends"`
+	ServiceArgs   string     `json:"service_args"`
 	CreatedAt     time.Time  `json:"created_at"`
 	UpdatedAt     time.Time  `json:"updated_at"`
 }
