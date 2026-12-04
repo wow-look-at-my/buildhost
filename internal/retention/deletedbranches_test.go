@@ -493,6 +493,6 @@ type countProgress struct {
 	checked []BranchCheck
 }
 
-func (c *countProgress) Total(n int)             { c.total = n }
-func (c *countProgress) Asking(string)           { c.asked++ }
-func (c *countProgress) Checked(bc BranchCheck)  { c.checked = append(c.checked, bc) }
+func (c *countProgress) Total(n int)            { c.total = n }
+func (c *countProgress) Asking(string)          { c.asked++ }
+func (c *countProgress) Checked(bc BranchCheck) { c.checked = append(c.checked, bc) }
