@@ -39,7 +39,9 @@ type createReleaseRequest struct {
 	AptDepends *string `json:"apt_depends"`
 	// Depends names the buildhost projects the project's packages depend on. Absent leaves it untouched, and [] clears it.
 	Depends *[]string `json:"depends"`
-	Notes   string    `json:"notes"`
+	// ServiceArgs are the arguments the project's service runs its binary with. Absent leaves them untouched, and [] clears them.
+	ServiceArgs *[]string `json:"service_args"`
+	Notes       string    `json:"notes"`
 	OciUser string    `json:"oci_user"`
 	// Draft keeps the release out of the project's public release stream: it
 	Draft bool `json:"draft"`
@@ -121,9 +123,15 @@ func (h *Handler) CreateRelease(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if !validServiceArgs(w, req.ServiceArgs) {
+		return
+	}
 
 	// A failed write fails the publish, because a release without its declared Depends installs broken.
 	if !h.applyDepends(w, r, project, req.Depends) {
+		return
+	}
+	if !h.applyServiceArgs(w, r, project, req.ServiceArgs) {
 		return
 	}
 	if req.AptDepends != nil && *req.AptDepends != project.AptDepends {
