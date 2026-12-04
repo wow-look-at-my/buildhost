@@ -3,6 +3,7 @@
 import type { ActionGlobals } from './action-globals.ts';
 import { mintOidcToken } from './oidc.ts';
 import { dependsList } from './depends.ts';
+import { serviceArgsList } from './service-args.ts';
 
 /** The token a request sends: the token input, else an OIDC token minted for the server when the job may mint one, else empty. */
 export async function resolveToken(server: string, token: string): Promise<string> {
@@ -116,6 +117,8 @@ export async function createRelease(g: ActionGlobals): Promise<void> {
 	if (aptDepends) body['apt_depends'] = aptDepends;
 	const depends = dependsList(String(inputs.depends));
 	if (depends !== null) body['depends'] = depends;
+	const serviceArgs = serviceArgsList(String(inputs.service_args));
+	if (serviceArgs !== null) body['service_args'] = serviceArgs;
 	const token = await resolveToken(server, String(inputs.token));
 	// an older server ignores a field it predates
 	const resp = await postJSON(`${server}/api/v1/projects/${project}/releases`, token, body);

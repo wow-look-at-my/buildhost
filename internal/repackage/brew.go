@@ -90,7 +90,7 @@ var brewTemplate = template.Must(template.New("formula").Parse(`{{ if .Private }
   {{- if .Service }}
 
   service do
-    run [opt_bin/"{{ .InstallName }}"]
+    run [opt_bin/"{{ .InstallName }}"{{ range .ServiceArgs }}, {{ . }}{{ end }}]
     keep_alive successful_exit: false
     log_path var/"log/{{ .InstallName }}.log"
     error_log_path var/"log/{{ .InstallName }}.log"
@@ -129,10 +129,12 @@ type brewData struct {
 	// BaseClassName is the unversioned class name, which the keg_only check compares against.
 	BaseClassName string
 	Service       bool
-	Canonical     BrewResource
-	DependsOnOS   string
-	Depends       []string
-	Resources     []BrewResource
+	// ServiceArgs holds each service argument as a Ruby string literal.
+	ServiceArgs []string
+	Canonical   BrewResource
+	DependsOnOS string
+	Depends     []string
+	Resources   []BrewResource
 }
 
 // BrewTap is the tap name every install command adds the generated tap under.
@@ -196,9 +198,18 @@ type BrewFormula struct {
 	Versioned bool
 	// Service adds a `service do` block so `brew services start` manages.
 	Service bool
+	// ServiceArgs are the arguments the service block passes to the binary.
+	ServiceArgs []string
 	// Depends lists the tap formula names of the formulas this depends on.
 	Depends   []string
 	Resources []BrewResource
+}
+
+// rubyStringLiteral writes s as a double-quoted Ruby string with no interpolation.
+// The caller refuses control characters.
+func rubyStringLiteral(s string) string {
+	r := strings.NewReplacer(`\`, `\\`, `"`, `\"`, `#`, `\#`)
+	return `"` + r.Replace(s) + `"`
 }
 
 func RenderBrewFormula(f BrewFormula) (*Output, error) {
@@ -229,6 +240,14 @@ func RenderBrewFormula(f BrewFormula) (*Output, error) {
 	}
 	for _, dep := range f.Depends {
 		d.Depends = append(d.Depends, sanitizeBrewString(BrewDependency(dep)))
+	}
+	if d.Service {
+		if err := db.ValidateServiceArgs(f.ServiceArgs); err != nil {
+			return nil, fmt.Errorf("formula %q: %w", f.Name, err)
+		}
+		for _, arg := range f.ServiceArgs {
+			d.ServiceArgs = append(d.ServiceArgs, rubyStringLiteral(arg))
+		}
 	}
 
 	var buf bytes.Buffer
@@ -291,6 +310,7 @@ func (b *Brew) Repackage(_ context.Context, input Input) (*Output, error) {
 		Kind:        string(input.Artifact.Kind),
 		Private:     input.Project.IsPrivate,
 		Service:     input.Project.CreateService,
+		ServiceArgs: input.Project.ServiceArgs,
 		Depends:     brewDependsOf(input.Project),
 		Resources: []BrewResource{{
 			OS:     brewOS,

@@ -12,7 +12,9 @@ The row is a digest cache only. `storage_key` records the SOURCE artifact blob. 
 
 The gzip header fields and the member order are fixed. The input is content-addressed. `TestDebGenerationDeterministic` pins all of it. The rows also ride the existing retention cascade (`deleteReleaseRows`).
 
-The deb bytes, unlike a tar.gz, also bake in MUTABLE project state. Each row's `metadata` therefore records a fingerprint of exactly those inputs (`{"inputs_sha256": ...}`, `debDigestFingerprint`). A mismatch reads as a miss and refills the row in place. An operator who flips create_service through the project PATCH, with no new release, causes one. Without that, the row keeps a stale digest, and apt rejects every pool download against it.
+The deb bytes, unlike a tar.gz, also bake in MUTABLE project state. Each row's `metadata` therefore records a fingerprint of exactly those inputs (`{"inputs_sha256": ...}`, `debDigestFingerprint`). A mismatch reads as a miss and refills the row in place. An operator who flips create_service through the project PATCH, with no new release, causes one. A change of `service_args` causes one too. The arguments join the fingerprint only when the deb ships the unit and the list is set.
+
+A project with no arguments keeps its cached digest. Without that, the row keeps a stale digest, and apt rejects every pool download against it.
 
 It is `packagesEntry` in `packages.go`, consumed by `packagesHashes` in `release.go`. The signed hashes therefore always describe exactly the served index bytes. A digest failure in a project's own repository is a 500 on both routes, and is logged at error level with the project and the error. An empty index there tells apt the package does not exist.
 
