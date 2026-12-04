@@ -63,6 +63,11 @@ type Server struct {
 	indexHTML []byte
 
 	restart func()
+
+	// branchJob is the latest deleted-branch pass. branchJobSeq numbers them.
+	branchJobMu  sync.Mutex
+	branchJob    *branchJob
+	branchJobSeq int64
 }
 
 // conf returns the configuration in use. A saved setting replaces it.
@@ -157,8 +162,9 @@ func (s *Server) NewHTTPServer() *http.Server {
 	mux.HandleFunc("GET /api/cache", router.Allow, s.apiCache)
 	mux.HandleFunc("GET /api/mirror", router.Allow, s.apiMirror)
 	mux.HandleFunc("POST /api/retention/run", router.Allow, s.apiRunRetention)
-	mux.HandleFunc("GET /api/retention/deleted-branches", router.Allow, s.apiDeletedBranches)
-	mux.HandleFunc("POST /api/retention/deleted-branches", router.Allow, s.apiRunDeletedBranches)
+	mux.HandleFunc("POST /api/retention/deleted-branches/jobs", router.Allow, s.apiStartBranchJob)
+	mux.HandleFunc("GET /api/retention/deleted-branches/jobs/current", router.Allow, s.apiBranchJob)
+	mux.HandleFunc("POST /api/retention/deleted-branches/delete", router.Allow, s.apiDeleteCheckedBranches)
 	mux.HandleFunc("GET /api/github-credential", router.Allow, s.apiGitHubCredential)
 	mux.HandleFunc("GET /api/settings", router.Allow, s.apiSettings)
 	mux.HandleFunc("PUT /api/settings/{name}", router.Allow, s.apiSetSetting)
