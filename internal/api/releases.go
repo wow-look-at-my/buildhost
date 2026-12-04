@@ -166,6 +166,10 @@ func (h *Handler) CreateRelease(w http.ResponseWriter, r *http.Request) {
 		err = h.DB.CreateRelease(r.Context(), rel)
 	}
 	if err != nil {
+		if errors.Is(err, db.ErrVersionRetired) {
+			jsonError(w, http.StatusConflict, "version "+rel.Version+" belonged to a release that retention deleted, and a version is never used again")
+			return
+		}
 		if errors.Is(err, db.ErrConflict) {
 			jsonError(w, http.StatusConflict, "release already exists")
 			return
@@ -185,7 +189,31 @@ func (h *Handler) CreateRelease(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// The run's own token is the proof that git_branch names a ref of the project's repository.
+	if repo := auth.OIDCRepoFrom(r.Context()); refNamesBranch(repo.Ref, req.GitBranch) &&
+		repo.RepoID != "" && repo.RepoID == project.GithubRepoID {
+		if err := h.DB.MarkRefKnown(r.Context(), project.ID, req.GitBranch); err != nil {
+			slog.ErrorContext(r.Context(), "failed to record the release's ref; the deleted-branch pass will keep its builds",
+				"project", project.Name, "git_branch", req.GitBranch, "err", err)
+		}
+	}
+
 	jsonResponse(w, http.StatusCreated, rel)
+}
+
+// refNamesBranch reports whether the full git ref of a run is the ref that the
+// short name branch stands for. This covers a branch, a tag, or a pull request
+// ref.
+func refNamesBranch(ref, branch string) bool {
+	if branch == "" {
+		return false
+	}
+	for _, prefix := range []string{"refs/heads/", "refs/tags/", "refs/pull/"} {
+		if ref == prefix+branch {
+			return true
+		}
+	}
+	return false
 }
 
 func (h *Handler) GetRelease(w http.ResponseWriter, r *http.Request) {
