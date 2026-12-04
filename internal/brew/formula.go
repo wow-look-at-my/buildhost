@@ -139,9 +139,10 @@ func (h *Handler) formulaForRelease(ctx context.Context, project db.Project, rel
 		Private:   project.IsPrivate,
 		Versioned: mode == formulaVersioned || mode == formulaVersionedCached,
 		// The project's packaging-agnostic create_service setting.
-		Service:   project.CreateService,
-		Depends:   formulaDepends(project, names),
-		Resources: resources,
+		Service:     project.CreateService,
+		ServiceArgs: project.ServiceArgs,
+		Depends:     formulaDepends(project, names),
+		Resources:   resources,
 	})
 }
 

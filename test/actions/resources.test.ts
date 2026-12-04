@@ -67,14 +67,19 @@ function run(inputs: Record<string, string>) {
 	assert.deepStrictEqual(r.out.failed, []);
 
 	sent = serve(() => ({ status: 201, body: '{"version":"7"}' }));
-	r = run({ project: 'p', version: '', git_branch: '', git_commit: '', notes: 'n', create_service: 'true', default_branch: '', apt_depends: 'bubblewrap | docker.io', depends: 'ascii-timeline team/lib' });
+	r = run({ project: 'p', version: '', git_branch: '', git_commit: '', notes: 'n', create_service: 'true', default_branch: '', apt_depends: 'bubblewrap | docker.io', depends: 'ascii-timeline team/lib', service_args: 'serve\n  --config \n/a b' });
 	await mod.createRelease(r.g);
-	assert.deepStrictEqual(sent[0].body, { git_branch: 'main', git_commit: 'c0ffee', notes: 'n', create_service: true, apt_depends: 'bubblewrap | docker.io', depends: ['ascii-timeline', 'team/lib'] });
+	assert.deepStrictEqual(sent[0].body, { git_branch: 'main', git_commit: 'c0ffee', notes: 'n', create_service: true, apt_depends: 'bubblewrap | docker.io', depends: ['ascii-timeline', 'team/lib'], service_args: ['serve', '--config', '/a b'] });
 	assert.strictEqual(r.out.outputs.version, '7');
 
-	r = run({ project: 'p', version: '', git_branch: '', git_commit: '', notes: '', create_service: 'maybe', default_branch: '', apt_depends: '', depends: '' });
+	r = run({ project: 'p', version: '', git_branch: '', git_commit: '', notes: '', create_service: 'maybe', default_branch: '', apt_depends: '', depends: '', service_args: '' });
 	await mod.createRelease(r.g);
 	assert.match(r.out.failed[0], /create_service must be/);
+
+	sent = serve(() => ({ status: 201, body: '{"version":"8"}' }));
+	r = run({ project: 'p', version: '', git_branch: '', git_commit: '', notes: '', create_service: '', default_branch: '', apt_depends: '', depends: '', service_args: ' \n' });
+	await mod.createRelease(r.g);
+	assert.deepStrictEqual(sent[0].body, { git_branch: 'main', git_commit: 'c0ffee', notes: '' }, 'a blank service_args sends no field');
 
 	assert.strictEqual(mod.resourceURL('https://s', 'project', 'p', ''), 'https://s/api/v1/projects/p');
 	assert.strictEqual(mod.resourceURL('https://s', 'release', 'p', '2'), 'https://s/api/v1/projects/p/releases/2');

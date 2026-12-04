@@ -172,6 +172,8 @@ For a slash-namespaced project the repository URL keeps the slash, but the Debia
 
 A `create_service` project's generated deb also ships a systemd user unit at `/usr/lib/systemd/user/<pkg>.service`. That unit is crash-only start. It is bound to the graphical session. The package auto-enables it at install. It starts at each user's next graphical login. A removal disables it again.
 
+The unit runs `/usr/bin/<pkg>` with the project's `service_args`, for example `["serve"]`. Each argument is one quoted word on the `ExecStart` line.
+
 A pre-built `.deb` artifact uploaded as `kind=archive` is served byte-same. Nothing is ever injected into it.
 
 A project can declare its runtime prerequisites as `apt_depends`, in Debian relationship syntax, for example `"bubblewrap | docker.io"`. The generated deb and the Packages entry then carry a `Depends:` line, so `apt-get install` pulls them in. Send the string on release-create (`"apt_depends": "..."`), or on `PATCH __BASE_URL__/api/v1/projects/{project}`. An absent field leaves the stored value untouched. An empty string clears it. A value that is not Debian relationship syntax returns 400 and changes nothing.
@@ -208,7 +210,7 @@ brew version-install pazer/build/go-toolchain@1.0.0
 
 A slash-namespaced project folds `/` to `-` in its formula name. That is the same rule as the rule of the APT package name. The installed command keeps the binary's own name. A formula that is the only one under a root with no formula of its own takes the root's name. `myrepo/myapp` therefore installs as `brew install pazer/build/myrepo` and puts `myapp` on PATH. The folded name `myrepo-myapp` still installs it, through the tap's `formula_renames.json`.
 
-A project can declare its `create_service` setting. Its CI sends that bool on release-create, or an operator sets it through the API. Such a project is a background service, materialized per format.
+A project can declare its `create_service` setting. Its CI sends that bool on release-create, or an operator sets it through the API. Such a project is a background service, materialized per format. The optional `service_args` list holds the arguments the service starts the binary with, for example `["serve"]`. Set it with the `service_args` input of the publish actions, one argument per line. An absent field leaves the stored list untouched, and `[]` clears it.
 
 Its formula carries a `service do` block. Activate the service once with `brew services start pazer/build/<project>`. It becomes a user LaunchAgent at login, with crash-only start and logs under `$(brew --prefix)/var/log/`. Homebrew's sandbox makes an install-time auto-start impossible for any formula. `brew uninstall` does not stop a service, so run `brew services stop` first. The project's generated deb ships an auto-enabled systemd user unit.
 

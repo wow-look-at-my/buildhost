@@ -14,6 +14,8 @@ The release-create body takes an optional `apt_depends` string the same way. An 
 
 The optional `depends` list names the buildhost projects the project's packages depend on, for example `["ascii-timeline"]`. It follows the same rules: an absent field is untouched, `[]` clears it, and a refusal is a 400 that writes nothing. A name that does not resolve, or that the token cannot read, is refused as `depends: unknown project "<name>"`. So is the project itself, a dependency cycle, and a list longer than `db.MaxDepends`. The response's `depends` field holds the stored canonical names, joined by commas.
 
+The optional `service_args` list holds the arguments the `create_service` service starts the binary with, for example `["serve", "--config", "/etc/app.xml"]`. It follows the same rules on both routes: an absent field is untouched, and `[]` clears it. An argument that is empty, not UTF-8 or holds a control character is a 400 that writes nothing. So is a list longer than `db.MaxServiceArgs`. The response's `service_args` field is always an array.
+
 The setting is packaging-format-AGNOSTIC. It says "this project runs as a background service". Each format materializes it in its own way. brew emits a `service do` block. `fmt=deb` emits an auto-enabled systemd user unit. raw, zip, npm and OCI only store it.
 
 ## Release lookup
