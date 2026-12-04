@@ -628,6 +628,20 @@ func (q *Queries) SetProjectGitHubRepo(ctx context.Context, arg SetProjectGitHub
 	return err
 }
 
+const setProjectServiceArgs = `-- name: SetProjectServiceArgs :exec
+UPDATE projects SET service_args = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
+`
+
+type SetProjectServiceArgsParams struct {
+	ServiceArgs ServiceArgs `json:"service_args"`
+	ID          int64       `json:"id"`
+}
+
+func (q *Queries) SetProjectServiceArgs(ctx context.Context, arg SetProjectServiceArgsParams) error {
+	_, err := q.db.ExecContext(ctx, setProjectServiceArgs, arg.ServiceArgs, arg.ID)
+	return err
+}
+
 const setProjectVersioning = `-- name: SetProjectVersioning :exec
 UPDATE projects SET versioning = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
 `
