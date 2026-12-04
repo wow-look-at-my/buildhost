@@ -64,7 +64,7 @@ type manifest struct {
 	Depends *[]string `toml:"depends"`
 	// ServiceArgs is sent only when the manifest names it.
 	ServiceArgs *[]string          `toml:"service_args"`
-	Artifacts []manifestArtifact `toml:"artifact"`
+	Artifacts   []manifestArtifact `toml:"artifact"`
 }
 
 type manifestArtifact struct {
