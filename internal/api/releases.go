@@ -42,7 +42,7 @@ type createReleaseRequest struct {
 	// ServiceArgs are the arguments the project's service runs its binary with. Absent leaves them untouched, and [] clears them.
 	ServiceArgs *[]string `json:"service_args"`
 	Notes       string    `json:"notes"`
-	OciUser string    `json:"oci_user"`
+	OciUser     string    `json:"oci_user"`
 	// Draft keeps the release out of the project's public release stream: it
 	Draft bool `json:"draft"`
 }

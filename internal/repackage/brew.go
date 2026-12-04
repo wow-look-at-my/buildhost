@@ -132,9 +132,9 @@ type brewData struct {
 	// ServiceArgs holds each service argument as a Ruby string literal.
 	ServiceArgs []string
 	Canonical   BrewResource
-	DependsOnOS   string
-	Depends       []string
-	Resources     []BrewResource
+	DependsOnOS string
+	Depends     []string
+	Resources   []BrewResource
 }
 
 // BrewTap is the tap name every install command adds the generated tap under.

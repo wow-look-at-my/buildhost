@@ -43,6 +43,7 @@ func init() {
 	publishCmd.Flags().String("oci-user", "", "Run-as user for synthesized OCI images (uid[:gid] or name[:group]); default is root")
 	publishCmd.Flags().String("apt-depends", "", `Debian Depends for the project's deb, e.g. "bubblewrap | docker.io". An empty value clears it. An absent flag leaves it untouched`)
 	publishCmd.Flags().StringSlice("depends", nil, `Buildhost projects the project's packages depend on, comma-separated or repeated, e.g. "ascii-timeline". apt and brew install them too. An empty value clears it. An absent flag leaves it untouched`)
+	publishCmd.Flags().StringArray("service-arg", nil, `An argument the project's service starts the binary with. Repeat it once per argument, in order. An empty value clears the list. An absent flag leaves it untouched`)
 	publishCmd.Flags().String("manifest", "", "Path to release manifest (TOML)")
 	publishCmd.Flags().Bool("draft", false, "Upload without publishing: the release stays out of latest/branch resolution and every package manager, downloadable only by its exact version")
 	addChunkSizeFlag(publishCmd)
@@ -60,7 +61,9 @@ type manifest struct {
 	// AptDepends is sent only when the manifest names it.
 	AptDepends *string `toml:"apt_depends"`
 	// Depends is sent only when the manifest names it.
-	Depends   *[]string          `toml:"depends"`
+	Depends *[]string `toml:"depends"`
+	// ServiceArgs is sent only when the manifest names it.
+	ServiceArgs *[]string          `toml:"service_args"`
 	Artifacts []manifestArtifact `toml:"artifact"`
 }
 
@@ -112,6 +115,17 @@ func publishSingle(cmd *cobra.Command) error {
 		deps, _ := cmd.Flags().GetStringSlice("depends")
 		// An empty flag clears the list, so it must send [] rather than null.
 		release["depends"] = append([]string{}, deps...)
+	}
+	if cmd.Flags().Changed("service-arg") {
+		values, _ := cmd.Flags().GetStringArray("service-arg")
+		// An empty value is dropped, so a lone empty flag sends [] and clears the list.
+		args := []string{}
+		for _, v := range values {
+			if v != "" {
+				args = append(args, v)
+			}
+		}
+		release["service_args"] = args
 	}
 	releaseBody, _ := json.Marshal(release)
 	resp, err := doRequest("POST", serverURL+"/api/v1/projects/"+project+"/releases", token, bytes.NewReader(releaseBody))
@@ -193,6 +207,9 @@ func publishFromManifest(cmd *cobra.Command, path string) error {
 	}
 	if m.Depends != nil {
 		release["depends"] = *m.Depends
+	}
+	if m.ServiceArgs != nil {
+		release["service_args"] = *m.ServiceArgs
 	}
 	releaseBody, _ := json.Marshal(release)
 	resp, err := doRequest("POST", m.Server+"/api/v1/projects/"+m.Project+"/releases", m.Token, bytes.NewReader(releaseBody))
