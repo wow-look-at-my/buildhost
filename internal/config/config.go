@@ -484,7 +484,7 @@ func loadWith(lk func(name string) (string, bool)) Config {
 			c.RetentionBranchKeepN = n
 		}
 	}
- 	if v := get("BUILDHOST_RETENTION_DELETED_BRANCH_DAYS"); v != "" {
+	if v := get("BUILDHOST_RETENTION_DELETED_BRANCH_DAYS"); v != "" {
 		// The Retention page has the same bound. A larger value overflows the window to a short one.
 		if n, err := strconv.Atoi(v); err == nil && n >= 0 && n <= MaxRetentionDeletedBranchDays {
 			c.RetentionDeletedBranchDays = n
