@@ -40,7 +40,7 @@ The policy switch is `deleted_branch_days`, set on the Retention page and seeded
 
 A download URL of a published release is served as immutable. A cache can hold its bytes after retention deletes the release. `deleteReleaseRows` therefore writes the version of each published release it deletes to `retired_versions`. `NextVersionNum` counts those numbers, so an auto or next-patch version skips them. `db.CreateRelease` answers `ErrVersionRetired` for a named version that is retired, and the API reports it as a 409. An unpublished release served no download, so its version stays free.
 
-A build records `GITHUB_REF_NAME`. A branch name can also be a tag or `<pr>/merge`. A release goes only when GitHub answered for the repository, the name is not its live default branch. GitHub answered 404 for a branch and a tag of that name. A `<pr>/merge` name goes when its pull request is closed or missing, and no branch or tag carries that name. Any other answer marks the branch `unknown` and keeps it.
+A build records a branch name (`publishBranch` in `.github/actions/lib/branch.ts`). That is the `git_branch` input, else the head branch of a pull request, else the branch of a branch run. A tag run records no branch, so the pass never lists its builds.
 
 One credential reads a repository and its branch list (`auth.OpenRepoView`).
 
