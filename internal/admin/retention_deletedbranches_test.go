@@ -14,7 +14,6 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/wow-look-at-my/buildhost/internal/auth"
 	"github.com/wow-look-at-my/buildhost/internal/db"
 	"github.com/wow-look-at-my/buildhost/internal/retention"
 	"github.com/wow-look-at-my/go-containers/set"
@@ -22,7 +21,7 @@ import (
 
 type stubRefs struct {
 	present set.Set[string]
-	// gate, when set, holds each Ref call until the test sends on it.
+	// gate, when set, holds the branch list until the test sends on it.
 	gate chan struct{}
 }
 
@@ -33,14 +32,19 @@ func (s stubRefs) Open(_ context.Context, repo string) (retention.RepoRefs, erro
 	return s, nil
 }
 
-func (stubRefs) RepoID() string        { return "" }
 func (stubRefs) DefaultBranch() string { return "main" }
 
-func (s stubRefs) Ref(_ context.Context, name string) (auth.RefStatus, error) {
+func (s stubRefs) Branches(context.Context) (set.Set[string], error) {
 	if s.gate != nil {
 		<-s.gate
 	}
-	return auth.RefStatus{Present: s.present.Contains(name)}, nil
+	names := set.Of("main")
+	for _, name := range []string{"live", "gone"} {
+		if s.present.Contains(name) {
+			names.Add(name)
+		}
+	}
+	return names, nil
 }
 
 // panicRefs fails the test on any GitHub call.
@@ -108,8 +112,6 @@ func seedBranchProject(t *testing.T, database *db.DB) *db.Project {
 	}
 	_, err := database.DB.ExecContext(ctx, "UPDATE releases SET created_at = datetime('now', '-40 days')")
 	require.NoError(t, err)
-	// A deletion needs proof that the branch existed in the repository.
-	require.NoError(t, database.MarkRefKnown(ctx, p.ID, "gone"))
 	return p
 }
 
@@ -127,40 +129,26 @@ func TestAdminRetention_DeletedBranches(t *testing.T) {
 
 	p := seedBranchProject(t, database)
 
-	// The first check finds the branch gone and starts the wait. It lists nothing to delete.
-	firstID, first := runBranchJob(t, srv)
-	assert.Equal(t, float64(0), first["release_count"])
-	for _, b := range first["branches"].([]any) {
-		branch := b.(map[string]any)
-		if branch["branch"] == "gone" {
-			assert.Equal(t, "absent", branch["state"])
-			assert.NotEmpty(t, branch["absent_since"])
-			assert.NotEmpty(t, branch["delete_after"])
-		}
-	}
-	code, rep := deleteChecked(t, srv, firstID)
-	require.Equal(t, http.StatusOK, code)
-	assert.Equal(t, float64(0), rep["release_count"])
-	_, err := database.GetRelease(ctx, p.ID, "gone")
-	require.NoError(t, err, "a delete inside the wait removes nothing")
-
-	_, err = database.DB.ExecContext(ctx, "UPDATE absent_refs SET first_absent_at = datetime('now', '-40 days')")
-	require.NoError(t, err)
-
 	planID, plan := runBranchJob(t, srv)
 	assert.Equal(t, false, plan["enforced"])
 	assert.Equal(t, float64(1), plan["release_count"])
 	require.Len(t, plan["branches"], 2)
-	_, err = database.GetRelease(ctx, p.ID, "gone")
+	for _, b := range plan["branches"].([]any) {
+		branch := b.(map[string]any)
+		if branch["branch"] == "gone" {
+			assert.Equal(t, "deleted", branch["state"])
+		}
+	}
+	_, err := database.GetRelease(ctx, p.ID, "gone")
 	require.NoError(t, err, "the check deletes nothing")
 	assert.Equal(t, float64(30), plan["deleted_branch_days"])
 
-	// A zero window turns the pass off: the delete removes nothing.
+	// A zero setting turns the pass off: the delete removes nothing.
 	require.NoError(t, database.UpdateRetentionSettings(ctx, 10, 24, 0))
 	offID, off := runBranchJob(t, srv)
 	assert.Equal(t, float64(0), off["release_count"])
 	assert.Equal(t, float64(0), off["deleted_branch_days"])
-	code, _ = deleteChecked(t, srv, offID)
+	code, _ := deleteChecked(t, srv, offID)
 	require.Equal(t, http.StatusOK, code)
 	_, err = database.GetRelease(ctx, p.ID, "gone")
 	require.NoError(t, err, "an off pass deletes nothing")
@@ -177,7 +165,7 @@ func TestAdminRetention_DeletedBranches(t *testing.T) {
 
 	// The delete asks GitHub nothing.
 	refChecker = panicRefs{}
-	code, rep = deleteChecked(t, srv, checkID)
+	code, rep := deleteChecked(t, srv, checkID)
 	require.Equal(t, http.StatusOK, code)
 	assert.Equal(t, true, rep["enforced"])
 	releases := rep["releases"].([]any)
@@ -195,8 +183,8 @@ func TestAdminRetention_DeletedBranches(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, code, "a delete runs once per check")
 }
 
-// The pass runs after its request returns. Each branch answer shows up while
-// the pass still runs, and a second pass cannot start beside it.
+// The pass runs after its request returns. The job names the repository it
+// waits on, and a second pass cannot start beside it.
 func TestAdminRetention_DeletedBranchJobIsLive(t *testing.T) {
 	t.Serial()
 	srv, database := newTestServer(t)
@@ -214,23 +202,15 @@ func TestAdminRetention_DeletedBranchJobIsLive(t *testing.T) {
 	code, _ = startBranchJob(t, srv)
 	assert.Equal(t, http.StatusConflict, code, "one pass at a time")
 
-	// The pass sorts branches by name, so "gone" is the first Ref call.
-	gate <- struct{}{}
 	var snap map[string]any
 	require.Eventually(t, func() bool {
 		snap = pollBranchJob(t, srv, 0)
-		return snap["checked"] == float64(1)
-	}, 10*time.Second, 5*time.Millisecond)
+		return snap["asking"] == "o/app"
+	}, 10*time.Second, 5*time.Millisecond, "the job names the request it waits on")
 	assert.Equal(t, branchJobRunning, snap["state"])
 	assert.Equal(t, float64(2), snap["total"])
-	require.Len(t, snap["branches"], 1)
-	assert.Equal(t, "gone", snap["branches"].([]any)[0].(map[string]any)["branch"])
-	assert.Equal(t, float64(1), snap["next"])
-	require.Eventually(t, func() bool {
-		snap = pollBranchJob(t, srv, 1)
-		return snap["asking"] == "o/app live"
-	}, 10*time.Second, 5*time.Millisecond, "the job names the request it waits on")
-	assert.Equal(t, float64(3), snap["requests"], "the repository plus two branches")
+	assert.Equal(t, float64(0), snap["checked"], "no branch has an answer before the list loads")
+	assert.Equal(t, float64(1), snap["requests"], "one repository answers for both branches")
 
 	gate <- struct{}{}
 	require.Eventually(t, func() bool {
@@ -238,6 +218,7 @@ func TestAdminRetention_DeletedBranchJobIsLive(t *testing.T) {
 		return snap["state"] == branchJobDone
 	}, 10*time.Second, 5*time.Millisecond)
 	require.Len(t, snap["branches"], 1, "since skips the answers the caller holds")
+	// The pass sorts branches by name, so "gone" is first and "live" is second.
 	assert.Equal(t, "live", snap["branches"].([]any)[0].(map[string]any)["branch"])
 	assert.NotEmpty(t, snap["finished_at"])
 	assert.Equal(t, "", snap["asking"])

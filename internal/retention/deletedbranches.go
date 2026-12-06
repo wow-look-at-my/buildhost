@@ -7,10 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"time"
 
 	"github.com/wow-look-at-my/buildhost/internal/auth"
 	"github.com/wow-look-at-my/buildhost/internal/db"
+	"github.com/wow-look-at-my/go-containers/set"
 )
 
 // RefChecker opens a GitHub repository. An error means GitHub did not answer
@@ -22,9 +22,9 @@ type RefChecker interface {
 // RepoRefs answers what one repository holds. Every answer must come from the
 // credential that opened the repository.
 type RepoRefs interface {
-	RepoID() string
 	DefaultBranch() string
-	Ref(ctx context.Context, name string) (auth.RefStatus, error)
+	// Branches lists every branch. An error means the list is not complete.
+	Branches(ctx context.Context) (set.Set[string], error)
 }
 
 // GitHubRefChecker asks GitHub through the mirror.
@@ -40,14 +40,12 @@ func (GitHubRefChecker) Open(ctx context.Context, repo string) (RepoRefs, error)
 
 // The states of a BranchCheck. Only BranchDeleted releases are evicted.
 const (
+	// BranchDeleted is a name the repository's full branch list does not hold.
 	BranchDeleted = "deleted"
-	// BranchAbsent is a branch GitHub does not hold, for less time than the window.
-	BranchAbsent = "absent"
-	// BranchUnverified is a label GitHub does not hold and buildhost never saw in the repository. Its builds stay.
-	BranchUnverified = "unverified"
-	BranchPresent    = "present"
-	BranchDefault    = "default"
-	BranchUnknown    = "unknown"
+	BranchPresent = "present"
+	BranchDefault = "default"
+	// BranchUnknown is a branch of a repository GitHub did not answer for. Its builds stay.
+	BranchUnknown = "unknown"
 )
 
 // BranchCheck is the answer for one non-default branch of one project.
@@ -58,9 +56,6 @@ type BranchCheck struct {
 	State       string
 	Error       string
 	Releases    int
-	// AbsentSince is the first pass that found the branch gone. DeleteAfter is AbsentSince plus the window.
-	AbsentSince time.Time
-	DeleteAfter time.Time
 }
 
 // Progress receives the deleted-branch pass as it runs. The pass calls it from
@@ -122,12 +117,11 @@ func (r *Retention) DeleteBranchReleases(ctx context.Context, refs []ReleaseRef)
 
 func (r *Retention) deletedBranches(ctx context.Context, rc RefChecker, enforce bool, p Progress) (Report, error) {
 	rep := Report{Enforced: enforce}
-	if r.cfg.DeletedBranchWindow <= 0 {
+	if !r.cfg.DeletedBranches {
 		p.Total(0)
 		return rep, nil
 	}
-	now := r.clock()
-	rows, err := r.db.ListNonDefaultBranchReleases(ctx, now.Add(-r.cfg.RecencyGuard))
+	rows, err := r.db.ListNonDefaultBranchReleases(ctx, r.clock().Add(-r.cfg.RecencyGuard))
 	if err != nil {
 		return rep, fmt.Errorf("list non-default branch releases: %w", err)
 	}
@@ -137,13 +131,14 @@ func (r *Retention) deletedBranches(ctx context.Context, rc RefChecker, enforce 
 	}
 	p.Total(len(counts))
 
+	// A repoAnswer with an error keeps every branch of the repository.
 	type repoAnswer struct {
-		refs RepoRefs
-		err  error
+		defaultBranch string
+		branches      set.Set[string]
+		err           error
 	}
 	repos := map[string]repoAnswer{}
-	pinned := map[int64]string{} // project id -> the GitHub repository id the project records
-	checks := map[string]int{}   // project + branch -> index in rep.BranchChecks
+	checks := map[string]int{} // project + branch -> index in rep.BranchChecks
 	var ids []int64
 
 	for _, row := range rows {
@@ -154,74 +149,23 @@ func (r *Retention) deletedBranches(ctx context.Context, rc RefChecker, enforce 
 			if !ok {
 				p.Asking(row.GithubRepo)
 				refs, err := rc.Open(ctx, row.GithubRepo)
-				ans = repoAnswer{refs: refs, err: err}
-				repos[row.GithubRepo] = ans
-			}
-			pin, ok := pinned[row.ProjectID]
-			if !ok {
-				p, err := r.db.GetProject(ctx, row.ProjectName)
-				if err != nil {
-					return rep, fmt.Errorf("read project %s: %w", row.ProjectName, err)
+				if err == nil {
+					ans.defaultBranch = refs.DefaultBranch()
+					ans.branches, err = refs.Branches(ctx)
 				}
-				pin = p.GithubRepoID
-				pinned[row.ProjectID] = pin
+				ans.err = err
+				repos[row.GithubRepo] = ans
 			}
 			c := BranchCheck{ProjectName: row.ProjectName, GithubRepo: row.GithubRepo, Branch: row.GitBranch, Releases: counts[key]}
 			switch {
 			case ans.err != nil:
 				c.State, c.Error = BranchUnknown, ans.err.Error()
-			case pin != "" && ans.refs.RepoID() != pin:
-				// Another repository holds the name now, and it has none of this project's branches.
-				c.State = BranchUnknown
-				c.Error = fmt.Sprintf("GitHub's %s has repository id %q, and the project records %q", row.GithubRepo, ans.refs.RepoID(), pin)
-			case row.GitBranch == ans.refs.DefaultBranch():
+			case row.GitBranch == ans.defaultBranch:
 				c.State = BranchDefault
+			case ans.branches.Contains(row.GitBranch):
+				c.State = BranchPresent
 			default:
-				p.Asking(row.GithubRepo + " " + row.GitBranch)
-				st, err := ans.refs.Ref(ctx, row.GitBranch)
-				switch {
-				case err != nil:
-					c.State, c.Error = BranchUnknown, err.Error()
-				case st.Present:
-					c.State = BranchPresent
-				default:
-					known := st.Existed
-					if known {
-						// GitHub's history is proof for a branch that went before buildhost saw it.
-						if err := r.db.MarkRefKnown(ctx, row.ProjectID, row.GitBranch); err != nil {
-							return rep, fmt.Errorf("record known ref: %w", err)
-						}
-					} else if known, err = r.db.IsRefKnown(ctx, row.ProjectID, row.GitBranch); err != nil {
-						return rep, fmt.Errorf("read known ref: %w", err)
-					}
-					if !known {
-						// The label can be a fork's branch, a channel name or a commit, and GitHub holds none of them.
-						c.State = BranchUnverified
-						break
-					}
-					// The branch must stay gone for the whole window. GitHub's own time counts when it gives one.
-					since := st.GoneSince
-					if since.IsZero() {
-						if since, err = r.db.RefAbsentSince(ctx, row.ProjectID, row.GitBranch, now); err != nil {
-							return rep, err
-						}
-					}
-					c.AbsentSince, c.DeleteAfter = since, since.Add(r.cfg.DeletedBranchWindow)
-					c.State = BranchAbsent
-					if !now.Before(c.DeleteAfter) {
-						c.State = BranchDeleted
-					}
-				}
-			}
-			if c.State == BranchPresent || c.State == BranchDefault {
-				// GitHub holds the ref, which is the proof a later deletion needs.
-				if err := r.db.MarkRefKnown(ctx, row.ProjectID, row.GitBranch); err != nil {
-					return rep, fmt.Errorf("record known ref: %w", err)
-				}
-				// A branch that exists again starts a new wait if it goes away later.
-				if err := r.db.ClearRefAbsent(ctx, row.ProjectID, row.GitBranch); err != nil {
-					return rep, fmt.Errorf("clear ref absence: %w", err)
-				}
+				c.State = BranchDeleted
 			}
 			if c.State == BranchUnknown {
 				slog.ErrorContext(ctx, "retention: kept builds of a branch GitHub did not confirm as deleted",

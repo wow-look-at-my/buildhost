@@ -8,6 +8,7 @@ import type { PublishedArtifact } from './storage-record.ts';
 import type { Verdict } from './existing-release.ts';
 import type { Deps } from './publish-group.ts';
 import type { Response } from './client.ts';
+import { publishBranch } from './branch.ts';
 import * as upload from './upload.ts';
 import * as existing from './existing-release.ts';
 import * as artifactGroups from './artifact-groups.ts';
@@ -122,7 +123,7 @@ export async function publish(g: ActionGlobals): Promise<void> {
 	};
 
 	const body = releaseBody({
-		gitBranch: String(inputs.git_branch || github.ref_name),
+		gitBranch: publishBranch(g),
 		gitCommit: String(inputs.git_commit || github.sha),
 		version,
 		createService: inputBrewService,

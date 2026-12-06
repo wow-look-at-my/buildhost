@@ -18,7 +18,7 @@ inputs:
     required: false
     default: ''
   git_branch:
-    description: 'Git branch (defaults to github.ref_name)'
+    description: 'Git branch (defaults to the branch of the run: the head branch of a pull request, and none for a tag)'
     required: false
     default: ''
   git_commit:

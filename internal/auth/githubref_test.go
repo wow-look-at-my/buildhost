@@ -2,8 +2,10 @@ package auth
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -22,58 +24,6 @@ func refStub(t *testing.T, found map[string]string) {
 	})
 }
 
-func TestGitHubRefPresent_Branch(t *testing.T) {
-	t.Serial()
-	refStub(t, map[string]string{"/repos/o/r/branches/feature/x": `{}`})
-	present, err := GitHubRefPresent(context.Background(), "o/r", "feature/x")
-	require.NoError(t, err)
-	assert.True(t, present)
-}
-
-func TestGitHubRefPresent_Tag(t *testing.T) {
-	t.Serial()
-	refStub(t, map[string]string{"/repos/o/r/git/ref/tags/v1.2.3": `{}`})
-	present, err := GitHubRefPresent(context.Background(), "o/r", "v1.2.3")
-	require.NoError(t, err)
-	assert.True(t, present, "a tag build must not read as a deleted branch")
-}
-
-func TestGitHubRefPresent_Gone(t *testing.T) {
-	t.Serial()
-	refStub(t, nil)
-	present, err := GitHubRefPresent(context.Background(), "o/r", "feature/x")
-	require.NoError(t, err)
-	assert.False(t, present)
-}
-
-func TestGitHubRefPresent_PullRequest(t *testing.T) {
-	t.Serial()
-	refStub(t, map[string]string{
-		"/repos/o/r/pulls/7": `{"state":"open"}`,
-		"/repos/o/r/pulls/8": `{"state":"closed"}`,
-	})
-	open, err := GitHubRefPresent(context.Background(), "o/r", "7/merge")
-	require.NoError(t, err)
-	assert.True(t, open, "an open pull request keeps its builds")
-
-	closed, err := GitHubRefPresent(context.Background(), "o/r", "8/merge")
-	require.NoError(t, err)
-	assert.False(t, closed)
-
-	missing, err := GitHubRefPresent(context.Background(), "o/r", "9/merge")
-	require.NoError(t, err)
-	assert.False(t, missing)
-}
-
-func TestGitHubRefPresent_ErrorIsUnknown(t *testing.T) {
-	t.Serial()
-	withStubGitHub(t, "", func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, "rate limited", http.StatusForbidden)
-	})
-	_, err := GitHubRefPresent(context.Background(), "o/r", "feature/x")
-	assert.Error(t, err, "a 403 must never read as a deleted branch")
-}
-
 func TestGitHubRepoDefaultBranch(t *testing.T) {
 	t.Serial()
 	refStub(t, map[string]string{"/repos/o/r": `{"default_branch":"trunk"}`})
@@ -85,133 +35,81 @@ func TestGitHubRepoDefaultBranch(t *testing.T) {
 	assert.Error(t, err, "a repository GitHub does not answer for confirms nothing")
 }
 
-// A live branch can be named like a pull request ref.
-func TestGitHubRefPresent_BranchNamedLikeAPullRequest(t *testing.T) {
-	t.Serial()
-	refStub(t, map[string]string{
-		"/repos/o/r/pulls/7":          `{"state":"closed"}`,
-		"/repos/o/r/branches/7/merge": `{}`,
-		"/repos/o/r/branches/9/head":  `{}`,
-	})
-	closed, err := GitHubRefPresent(context.Background(), "o/r", "7/merge")
-	require.NoError(t, err)
-	assert.True(t, closed, "the branch exists although pull request 7 is closed")
-
-	missing, err := GitHubRefPresent(context.Background(), "o/r", "9/head")
-	require.NoError(t, err)
-	assert.True(t, missing, "the branch exists although there is no pull request 9")
-}
-
-// historyStub answers the activity log of o/r from a map keyed by the ref the
-// request names.
-func historyStub(t *testing.T, activity map[string]string) *[]string {
+// branchPages serves o/r with the branch list split into the pages given. A
+// page past the end fails with failStatus.
+func branchPages(t *testing.T, failStatus int, pages ...[]string) map[string]string {
 	t.Helper()
-	asked := &[]string{}
-	withStubGitHub(t, "", func(w http.ResponseWriter, r *http.Request) {
+	seen := map[string]string{}
+	withStubGitHub(t, "first", func(w http.ResponseWriter, r *http.Request) {
+		seen[r.URL.Path+"?"+r.URL.RawQuery] = r.Header.Get("Authorization")
 		switch r.URL.Path {
 		case "/repos/o/r":
-			fmt.Fprint(w, `{"id":1,"default_branch":"main"}`)
-		case "/repos/o/r/activity":
-			*asked = append(*asked, r.URL.RawQuery)
-			body, ok := activity[r.URL.Query().Get("ref")]
-			if !ok {
-				body = `[]`
+			// The mirror's repository body carries no id.
+			fmt.Fprint(w, `{"default_branch":"main"}`)
+		case "/repos/o/r/branches":
+			page, err := strconv.Atoi(r.URL.Query().Get("page"))
+			if err != nil || page < 1 || page > len(pages) {
+				http.Error(w, "no such page", failStatus)
+				return
 			}
-			fmt.Fprint(w, body)
+			items := []map[string]string{}
+			for _, name := range pages[page-1] {
+				items = append(items, map[string]string{"name": name})
+			}
+			require.NoError(t, json.NewEncoder(w).Encode(items))
 		default:
 			http.NotFound(w, r)
 		}
 	})
-	return asked
+	return seen
 }
 
-// GitHub's activity log is the proof for a branch that is already gone, and it
-// gives the time the branch went.
-func TestRepoView_Ref_HistoryOfADeletedBranch(t *testing.T) {
+func numberedBranches(n int) []string {
+	names := make([]string, n)
+	for i := range names {
+		names[i] = fmt.Sprintf("b%d", i)
+	}
+	return names
+}
+
+func TestRepoView_Branches_ReadsEveryPage(t *testing.T) {
 	t.Serial()
-	asked := historyStub(t, map[string]string{
-		"refs/heads/feature/x": `[{"activity_type":"branch_deletion","timestamp":"2026-03-04T05:06:07Z"}]`,
-		"refs/heads/odd":       `[{"activity_type":"push","timestamp":"2026-03-04T05:06:07Z"}]`,
-	})
+	seen := branchPages(t, http.StatusNotFound, numberedBranches(branchPageSize), []string{"feature/x", "main"})
 	ctx := context.Background()
 	v, err := OpenRepoView(ctx, "o/r")
 	require.NoError(t, err)
 
-	gone, err := v.Ref(ctx, "feature/x")
-	require.NoError(t, err)
-	assert.False(t, gone.Present)
-	assert.True(t, gone.Existed)
-	assert.Equal(t, "2026-03-04T05:06:07Z", gone.GoneSince.UTC().Format("2006-01-02T15:04:05Z"))
-	assert.Equal(t, []string{"ref=refs/heads/feature/x&per_page=1"}, *asked)
-
-	odd, err := v.Ref(ctx, "odd")
-	require.NoError(t, err)
-	assert.True(t, odd.Existed, "any entry proves the branch existed")
-	assert.True(t, odd.GoneSince.IsZero(), "only a deletion entry gives the time")
-
-	label, err := v.Ref(ctx, "nightly")
-	require.NoError(t, err)
-	assert.Equal(t, RefStatus{}, label, "a name with no history is not a deleted branch")
-}
-
-// A closed pull request proves its ref existed, and gives the close time.
-func TestRepoView_Ref_ClosedPullRequest(t *testing.T) {
-	t.Serial()
-	refStub(t, map[string]string{
-		"/repos/o/r":         `{"id":1,"default_branch":"main"}`,
-		"/repos/o/r/pulls/8": `{"state":"closed","closed_at":"2026-02-03T04:05:06Z"}`,
-	})
-	ctx := context.Background()
-	v, err := OpenRepoView(ctx, "o/r")
-	require.NoError(t, err)
-
-	st, err := v.Ref(ctx, "8/merge")
-	require.NoError(t, err)
-	assert.False(t, st.Present)
-	assert.True(t, st.Existed)
-	assert.Equal(t, "2026-02-03T04:05:06Z", st.GoneSince.UTC().Format("2006-01-02T15:04:05Z"))
-}
-
-// An activity log that does not answer says nothing about the branch.
-func TestRepoView_Ref_HistoryErrorIsUnknown(t *testing.T) {
-	t.Serial()
-	refStub(t, map[string]string{"/repos/o/r": `{"id":1,"default_branch":"main"}`})
-	ctx := context.Background()
-	v, err := OpenRepoView(ctx, "o/r")
-	require.NoError(t, err)
-
-	_, err = v.Ref(ctx, "feature/x")
-	assert.Error(t, err, "the stub answers 404 for the activity log")
-}
-
-func TestOpenRepoView_ReportsTheRepositoryID(t *testing.T) {
-	t.Serial()
-	refStub(t, map[string]string{"/repos/o/r": `{"id":4242,"default_branch":"trunk"}`})
-	v, err := OpenRepoView(context.Background(), "o/r")
-	require.NoError(t, err)
-	assert.Equal(t, "4242", v.RepoID())
-	assert.Equal(t, "trunk", v.DefaultBranch())
-}
-
-// The credential that read the repository reads its refs too.
-func TestRepoView_KeepsTheCredentialThatOpenedIt(t *testing.T) {
-	t.Serial()
-	seen := map[string]string{}
-	withStubGitHub(t, "first", func(w http.ResponseWriter, r *http.Request) {
-		seen[r.URL.Path] = r.Header.Get("Authorization")
-		if r.URL.Path == "/repos/o/r" {
-			fmt.Fprint(w, `{"id":1,"default_branch":"main"}`)
-			return
-		}
-		http.NotFound(w, r)
-	})
-	v, err := OpenRepoView(context.Background(), "o/r")
-	require.NoError(t, err)
-
+	// The credential that read the repository reads its branches too.
 	SetGitHubToken("second")
-	_, err = v.RefPresent(context.Background(), "feature")
+	names, err := v.Branches(ctx)
 	require.NoError(t, err)
-	assert.Equal(t, "Bearer first", seen["/repos/o/r"])
-	assert.Equal(t, "Bearer first", seen["/repos/o/r/branches/feature"])
-	assert.Equal(t, "Bearer first", seen["/repos/o/r/git/ref/tags/feature"])
+	assert.Equal(t, branchPageSize+2, names.Len())
+	assert.True(t, names.Contains("b0"))
+	assert.True(t, names.Contains("feature/x"), "a name on the second page is in the list")
+	assert.False(t, names.Contains("gone"))
+	assert.Equal(t, "Bearer first", seen["/repos/o/r/branches?per_page=100&page=2"])
+}
+
+// A full last page makes the pass ask for one more, and that page is empty.
+func TestRepoView_Branches_FullLastPage(t *testing.T) {
+	t.Serial()
+	branchPages(t, http.StatusNotFound, numberedBranches(branchPageSize), nil)
+	ctx := context.Background()
+	v, err := OpenRepoView(ctx, "o/r")
+	require.NoError(t, err)
+	names, err := v.Branches(ctx)
+	require.NoError(t, err)
+	assert.Equal(t, branchPageSize, names.Len())
+}
+
+// A page that fails leaves the list incomplete, so there is no list.
+func TestRepoView_Branches_FailedPageIsAnError(t *testing.T) {
+	t.Serial()
+	branchPages(t, http.StatusBadGateway, numberedBranches(branchPageSize))
+	ctx := context.Background()
+	v, err := OpenRepoView(ctx, "o/r")
+	require.NoError(t, err)
+	names, err := v.Branches(ctx)
+	assert.Error(t, err, "a missing name must never read as a deleted branch")
+	assert.True(t, names.IsEmpty())
 }
