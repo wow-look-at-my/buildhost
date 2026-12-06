@@ -205,8 +205,6 @@ func branchChecksJSON(checks []retention.BranchCheck) []map[string]any {
 			"state":        c.State,
 			"error":        c.Error,
 			"releases":     c.Releases,
-			"absent_since": rfc3339OrEmpty(c.AbsentSince),
-			"delete_after": rfc3339OrEmpty(c.DeleteAfter),
 		})
 	}
 	return branches

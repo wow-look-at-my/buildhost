@@ -102,7 +102,7 @@ func ParseByteSize(s string) (int64, error) {
 	return n * mult, nil
 }
 
-// MaxRetentionDeletedBranchDays is the largest deleted-branch window, in days.
+// MaxRetentionDeletedBranchDays is the largest value the deleted-branch switch takes.
 const MaxRetentionDeletedBranchDays = 36500
 
 type Config struct {
@@ -138,7 +138,7 @@ type Config struct {
 	RetentionInterval     time.Duration
 	RetentionRecencyGuard time.Duration // never evict releases newer than this
 	RetentionEnforce      bool          // actually delete; false = report-only
-	// RetentionDeletedBranchDays seeds the stored deleted-branch window, in days; the dashboard owns the value after that.
+	// RetentionDeletedBranchDays seeds the stored switch of the deleted-branch pass, and zero is off. The dashboard owns the value after that.
 	RetentionDeletedBranchDays int
 
 	// Run files: how long a run's files outlive the run, and the free disk share below which ended runs go sooner.

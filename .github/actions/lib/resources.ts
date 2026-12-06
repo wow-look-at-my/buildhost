@@ -2,6 +2,7 @@
 
 import type { ActionGlobals } from './action-globals.ts';
 import { mintOidcToken } from './oidc.ts';
+import { publishBranch } from './branch.ts';
 import { dependsList } from './depends.ts';
 import { serviceArgsList } from './service-args.ts';
 
@@ -99,7 +100,7 @@ export async function createRelease(g: ActionGlobals): Promise<void> {
 	const project = String(inputs.project);
 	const version = String(inputs.version);
 	const body: Record<string, string | boolean | string[]> = {
-		git_branch: String(inputs.git_branch || github.ref_name),
+		git_branch: publishBranch(g),
 		git_commit: String(inputs.git_commit || github.sha),
 		notes: String(inputs.notes),
 	};

@@ -2,6 +2,7 @@
 
 import type { ActionGlobals } from './action-globals';
 import { githubAPI } from './github-api.ts';
+import { publishBranch } from './branch.ts';
 
 /** What one publish registers: the ref, the environment it names when deployment_environment is empty, and how its statuses read. */
 export interface DeploymentSpec {
@@ -98,8 +99,8 @@ export async function finishDeployment(g: ActionGlobals, ok: boolean, environmen
 
 /** buildhost-publish's deployment. Its ref is deployment_ref, else git_commit, else the run sha, because a bare SHA belongs to no branch. */
 export async function createPublishDeployment(g: ActionGlobals): Promise<void> {
-	const { github, context, inputs } = g;
-	const branch = String(inputs.git_branch || github.ref_name || '');
+	const { context, inputs } = g;
+	const branch = publishBranch(g);
 	const defaultBranch: string = context.payload.repository?.default_branch ?? '';
 	const project = projectOf(g);
 	await createDeployment(g, {
