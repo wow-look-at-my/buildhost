@@ -94,7 +94,12 @@ type GetRetentionSettingsRow struct {
 func (q *Queries) GetRetentionSettings(ctx context.Context) (GetRetentionSettingsRow, error) {
 	row := q.db.QueryRowContext(ctx, getRetentionSettings)
 	var i GetRetentionSettingsRow
-	err := row.Scan(&i.KeepN, &i.BranchKeepN, &i.RecencyHours, &i.DeletedBranchDays)
+	err := row.Scan(
+		&i.KeepN,
+		&i.BranchKeepN,
+		&i.RecencyHours,
+		&i.DeletedBranchDays,
+	)
 	return i, err
 }
 
@@ -369,14 +374,15 @@ type ListEvictableReleasesRow struct {
 }
 
 // Published releases past keep-N on each (project, git_branch). A release is
-// evictable when at least max(keep_n, 1) NEWER published releases exist on the
-// same branch. The max(..., 1) floor means the per-branch tip (zero newer) is
-// ALWAYS kept, even if keep_n is set to 0 -- so eviction can never remove a
-// branch's latest published build (which /dl/.../branch/... resolves). Also
-// excludes anything newer than the recency cutoff, tagged releases, and
-// pushed-docker releases (their blobs live in project-scoped oci_blob_links, not
-// release-cascade-able). Correlated-subquery form (sqlc's SQLite analyzer does
-// not support window-fn aliases in WHERE).
+// evictable when at least keep NEWER published releases exist on the same
+// branch: max(keep_n, 1) on the project's default branch, max(branch_keep_n, 1)
+// on every other branch. The max(..., 1) floor means the per-branch tip (zero
+// newer) is ALWAYS kept, even when its keep count is set to 0 -- so eviction can
+// never remove a branch's latest published build (which /dl/.../branch/...
+// resolves). Also excludes anything newer than the recency cutoff, tagged
+// releases, and pushed-docker releases (their blobs live in project-scoped
+// oci_blob_links, not release-cascade-able). Correlated-subquery form (sqlc's
+// SQLite analyzer does not support window-fn aliases in WHERE).
 func (q *Queries) ListEvictableReleases(ctx context.Context, arg ListEvictableReleasesParams) ([]ListEvictableReleasesRow, error) {
 	rows, err := q.db.QueryContext(ctx, listEvictableReleases, arg.RecencyCutoff, arg.KeepN, arg.BranchKeepN)
 	if err != nil {
@@ -767,7 +773,8 @@ type ListReleaseRetentionFactsRow struct {
 }
 
 // One row per release with the facts the keep-N and abandoned queries decide on:
-// how many newer published releases share its branch, whether an OCI tag or a
+// how many newer published releases share its branch, whether that branch is the
+// project default branch (the two keep counts differ), whether an OCI tag or a
 // docker artifact pins it, and its published/draft state. The inventory turns
 // these into a per-file hold reason, so an operator can see WHY a release is
 // kept instead of only that it is.
@@ -832,7 +839,12 @@ type SeedRetentionSettingsParams struct {
 }
 
 func (q *Queries) SeedRetentionSettings(ctx context.Context, arg SeedRetentionSettingsParams) error {
-	_, err := q.db.ExecContext(ctx, seedRetentionSettings, arg.KeepN, arg.BranchKeepN, arg.RecencyHours, arg.DeletedBranchDays)
+	_, err := q.db.ExecContext(ctx, seedRetentionSettings,
+		arg.KeepN,
+		arg.BranchKeepN,
+		arg.RecencyHours,
+		arg.DeletedBranchDays,
+	)
 	return err
 }
 
@@ -899,6 +911,11 @@ type UpdateRetentionSettingsParams struct {
 }
 
 func (q *Queries) UpdateRetentionSettings(ctx context.Context, arg UpdateRetentionSettingsParams) error {
-	_, err := q.db.ExecContext(ctx, updateRetentionSettings, arg.KeepN, arg.BranchKeepN, arg.RecencyHours, arg.DeletedBranchDays)
+	_, err := q.db.ExecContext(ctx, updateRetentionSettings,
+		arg.KeepN,
+		arg.BranchKeepN,
+		arg.RecencyHours,
+		arg.DeletedBranchDays,
+	)
 	return err
 }
