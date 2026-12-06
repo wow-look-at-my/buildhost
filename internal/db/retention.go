@@ -200,36 +200,6 @@ func (d *DB) ListEvictableReleases(ctx context.Context, keepN int64, recencyCuto
 	})
 }
 
-// A later call keeps the first time.
-func (d *DB) RefAbsentSince(ctx context.Context, projectID int64, branch string, seenAt time.Time) (time.Time, error) {
-	if err := d.q.MarkRefAbsent(ctx, MarkRefAbsentParams{
-		ProjectID: projectID, GitBranch: branch, FirstAbsentAt: sqliteDatetime(seenAt),
-	}); err != nil {
-		return time.Time{}, fmt.Errorf("mark ref absent: %w", err)
-	}
-	since, err := d.q.GetRefAbsentSince(ctx, GetRefAbsentSinceParams{ProjectID: projectID, GitBranch: branch})
-	if err != nil {
-		return time.Time{}, fmt.Errorf("read ref absence: %w", err)
-	}
-	return since, nil
-}
-
-// MarkRefKnown records proof that the ref existed in the project's repository.
-func (d *DB) MarkRefKnown(ctx context.Context, projectID int64, branch string) error {
-	return d.q.MarkRefKnown(ctx, MarkRefKnownParams{ProjectID: projectID, GitBranch: branch})
-}
-
-// IsRefKnown reports whether buildhost has proof that the ref existed.
-func (d *DB) IsRefKnown(ctx context.Context, projectID int64, branch string) (bool, error) {
-	n, err := d.q.CountKnownRef(ctx, CountKnownRefParams{ProjectID: projectID, GitBranch: branch})
-	return n != 0, err
-}
-
-// ClearRefAbsent forgets an absence, for a branch GitHub holds again.
-func (d *DB) ClearRefAbsent(ctx context.Context, projectID int64, branch string) error {
-	return d.q.ClearRefAbsent(ctx, ClearRefAbsentParams{ProjectID: projectID, GitBranch: branch})
-}
-
 // ListDeletedBranchCandidates returns published releases older than ageCutoff
 // that are not pinned by an oci tag or a pushed-docker artifact.
 func (d *DB) ListDeletedBranchCandidates(ctx context.Context, ageCutoff time.Time) ([]ListDeletedBranchCandidatesRow, error) {

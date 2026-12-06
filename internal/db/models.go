@@ -8,12 +8,6 @@ import (
 	"time"
 )
 
-type AbsentRef struct {
-	ProjectID     int64     `json:"project_id"`
-	GitBranch     string    `json:"git_branch"`
-	FirstAbsentAt time.Time `json:"first_absent_at"`
-}
-
 type ApiToken struct {
 	ID          int64      `json:"id"`
 	Name        string     `json:"name"`
@@ -102,12 +96,6 @@ type GoproxyVersion struct {
 	ZipStorageKey string     `json:"zip_storage_key"`
 	ZipSize       int64      `json:"zip_size"`
 	FetchedAt     time.Time  `json:"fetched_at"`
-}
-
-type KnownRef struct {
-	ProjectID int64     `json:"project_id"`
-	GitBranch string    `json:"git_branch"`
-	KnownAt   time.Time `json:"known_at"`
 }
 
 type MirrorBlob struct {
