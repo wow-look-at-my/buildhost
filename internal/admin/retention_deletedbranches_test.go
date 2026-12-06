@@ -148,7 +148,7 @@ func TestAdminRetention_DeletedBranches(t *testing.T) {
 	offID, off := runBranchJob(t, srv)
 	assert.Equal(t, float64(0), off["release_count"])
 	assert.Equal(t, float64(0), off["deleted_branch_days"])
-	code, _ = deleteChecked(t, srv, offID)
+	code, _ := deleteChecked(t, srv, offID)
 	require.Equal(t, http.StatusOK, code)
 	_, err = database.GetRelease(ctx, p.ID, "gone")
 	require.NoError(t, err, "an off pass deletes nothing")
