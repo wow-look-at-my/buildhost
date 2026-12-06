@@ -13,18 +13,18 @@ import (
 	"github.com/wow-look-at-my/go-containers/set"
 )
 
-// RetentionSettings is the stored retention policy. docs/retention.md describes each field.
+// RetentionSettings is the UI-editable retention policy (stored as a single row).
 type RetentionSettings struct {
-	KeepN         int
-	RecencyHours  int
-	BranchKeepN   int
-	BranchTTLDays int
-	// DeletedBranchDays is how long a branch must stay gone from GitHub before the deleted-branch pass removes its builds.
+	KeepN int
+	// BranchKeepN is the keep-N of every branch but the project's default branch.
+	BranchKeepN  int
+	RecencyHours int
+	// DeletedBranchDays is the switch of the deleted-branch pass: zero is off, any other value is on.
 	DeletedBranchDays int
 }
 
 // DefaultRetentionSettings is the policy before the row is seeded.
-var DefaultRetentionSettings = RetentionSettings{KeepN: 10, RecencyHours: 24, BranchKeepN: 1, BranchTTLDays: 7, DeletedBranchDays: 30}
+var DefaultRetentionSettings = RetentionSettings{KeepN: 10, BranchKeepN: 1, RecencyHours: 24, DeletedBranchDays: 30}
 
 // GetRetentionSettings returns the current policy, falling back to built-in
 // defaults if the row has not been seeded yet (e.g. the CLI running before any
@@ -39,9 +39,8 @@ func (d *DB) GetRetentionSettings(ctx context.Context) (RetentionSettings, error
 	}
 	return RetentionSettings{
 		KeepN:             int(row.KeepN),
-		RecencyHours:      int(row.RecencyHours),
 		BranchKeepN:       int(row.BranchKeepN),
-		BranchTTLDays:     int(row.BranchTtlDays),
+		RecencyHours:      int(row.RecencyHours),
 		DeletedBranchDays: int(row.DeletedBranchDays),
 	}, nil
 }
@@ -51,9 +50,8 @@ func (d *DB) GetRetentionSettings(ctx context.Context) (RetentionSettings, error
 func (d *DB) SeedRetentionSettings(ctx context.Context, s RetentionSettings) error {
 	return d.q.SeedRetentionSettings(ctx, SeedRetentionSettingsParams{
 		KeepN:             int64(s.KeepN),
-		RecencyHours:      int64(s.RecencyHours),
 		BranchKeepN:       int64(s.BranchKeepN),
-		BranchTtlDays:     int64(s.BranchTTLDays),
+		RecencyHours:      int64(s.RecencyHours),
 		DeletedBranchDays: int64(s.DeletedBranchDays),
 	})
 }
@@ -62,18 +60,10 @@ func (d *DB) SeedRetentionSettings(ctx context.Context, s RetentionSettings) err
 func (d *DB) UpdateRetentionSettings(ctx context.Context, s RetentionSettings) error {
 	return d.q.UpdateRetentionSettings(ctx, UpdateRetentionSettingsParams{
 		KeepN:             int64(s.KeepN),
-		RecencyHours:      int64(s.RecencyHours),
 		BranchKeepN:       int64(s.BranchKeepN),
-		BranchTtlDays:     int64(s.BranchTTLDays),
+		RecencyHours:      int64(s.RecencyHours),
 		DeletedBranchDays: int64(s.DeletedBranchDays),
 	})
-}
-
-type EvictionPolicy struct {
-	KeepN           int64
-	BranchKeepN     int64
-	RecencyCutoff   time.Time
-	BranchTTLCutoff time.Time
 }
 
 // sqliteDatetime formats t to match SQLite's datetime('now') text format
@@ -209,45 +199,23 @@ func (d *DB) IsBlobReferenced(ctx context.Context, key string) (bool, error) {
 	return n != 0, err
 }
 
-// ListEvictableReleases returns the published releases the policy evicts. A
+// EvictionPolicy is the retention policy resolved against a clock: the cutoffs
+// and both keep counts the eviction queries take.
+type EvictionPolicy struct {
+	KeepN         int64
+	BranchKeepN   int64
+	RecencyCutoff time.Time
+}
+
+// ListEvictableReleases returns published releases past keep-N on their
+// (project, branch) that are also older than the policy's recency cutoff. A
 // release pinned by an oci tag or a pushed-docker artifact is not returned.
 func (d *DB) ListEvictableReleases(ctx context.Context, p EvictionPolicy) ([]ListEvictableReleasesRow, error) {
 	return d.q.ListEvictableReleases(ctx, ListEvictableReleasesParams{
-		RecencyCutoff:   sqliteDatetime(p.RecencyCutoff),
-		KeepN:           p.KeepN,
-		BranchKeepN:     p.BranchKeepN,
-		BranchTtlCutoff: sqliteDatetime(p.BranchTTLCutoff),
+		RecencyCutoff: sqliteDatetime(p.RecencyCutoff),
+		KeepN:         p.KeepN,
+		BranchKeepN:   p.BranchKeepN,
 	})
-}
-
-// A later call keeps the first time.
-func (d *DB) RefAbsentSince(ctx context.Context, projectID int64, branch string, seenAt time.Time) (time.Time, error) {
-	if err := d.q.MarkRefAbsent(ctx, MarkRefAbsentParams{
-		ProjectID: projectID, GitBranch: branch, FirstAbsentAt: sqliteDatetime(seenAt),
-	}); err != nil {
-		return time.Time{}, fmt.Errorf("mark ref absent: %w", err)
-	}
-	since, err := d.q.GetRefAbsentSince(ctx, GetRefAbsentSinceParams{ProjectID: projectID, GitBranch: branch})
-	if err != nil {
-		return time.Time{}, fmt.Errorf("read ref absence: %w", err)
-	}
-	return since, nil
-}
-
-// MarkRefKnown records proof that the ref existed in the project's repository.
-func (d *DB) MarkRefKnown(ctx context.Context, projectID int64, branch string) error {
-	return d.q.MarkRefKnown(ctx, MarkRefKnownParams{ProjectID: projectID, GitBranch: branch})
-}
-
-// IsRefKnown reports whether buildhost has proof that the ref existed.
-func (d *DB) IsRefKnown(ctx context.Context, projectID int64, branch string) (bool, error) {
-	n, err := d.q.CountKnownRef(ctx, CountKnownRefParams{ProjectID: projectID, GitBranch: branch})
-	return n != 0, err
-}
-
-// ClearRefAbsent forgets an absence, for a branch GitHub holds again.
-func (d *DB) ClearRefAbsent(ctx context.Context, projectID int64, branch string) error {
-	return d.q.ClearRefAbsent(ctx, ClearRefAbsentParams{ProjectID: projectID, GitBranch: branch})
 }
 
 // ListDeletedBranchCandidates returns published releases older than ageCutoff
@@ -273,10 +241,9 @@ func (d *DB) ListNonDefaultBranchReleases(ctx context.Context, cutoff time.Time)
 // admin dashboard estimate; the gc CLI and sweeper report the exact figure.
 func (d *DB) SumReclaimableBytes(ctx context.Context, p EvictionPolicy) (int64, error) {
 	return d.q.SumReclaimableBytes(ctx, SumReclaimableBytesParams{
-		RecencyCutoff:   sqliteDatetime(p.RecencyCutoff),
-		KeepN:           p.KeepN,
-		BranchKeepN:     p.BranchKeepN,
-		BranchTtlCutoff: sqliteDatetime(p.BranchTTLCutoff),
+		RecencyCutoff: sqliteDatetime(p.RecencyCutoff),
+		KeepN:         p.KeepN,
+		BranchKeepN:   p.BranchKeepN,
 	})
 }
 
@@ -305,6 +272,6 @@ func (d *DB) ListMirrorBlobFiles(ctx context.Context) ([]ListMirrorBlobFilesRow,
 }
 
 // ListReleaseRetentionFacts returns, for every release, the facts the eviction
-func (d *DB) ListReleaseRetentionFacts(ctx context.Context, branchTTLCutoff time.Time) ([]ListReleaseRetentionFactsRow, error) {
-	return d.q.ListReleaseRetentionFacts(ctx, sqliteDatetime(branchTTLCutoff))
+func (d *DB) ListReleaseRetentionFacts(ctx context.Context) ([]ListReleaseRetentionFactsRow, error) {
+	return d.q.ListReleaseRetentionFacts(ctx)
 }

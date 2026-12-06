@@ -10,36 +10,6 @@ import (
 	"time"
 )
 
-const clearRefAbsent = `-- name: ClearRefAbsent :exec
-DELETE FROM absent_refs WHERE project_id = ? AND git_branch = ?
-`
-
-type ClearRefAbsentParams struct {
-	ProjectID int64  `json:"project_id"`
-	GitBranch string `json:"git_branch"`
-}
-
-func (q *Queries) ClearRefAbsent(ctx context.Context, arg ClearRefAbsentParams) error {
-	_, err := q.db.ExecContext(ctx, clearRefAbsent, arg.ProjectID, arg.GitBranch)
-	return err
-}
-
-const countKnownRef = `-- name: CountKnownRef :one
-SELECT COUNT(*) FROM known_refs WHERE project_id = ? AND git_branch = ?
-`
-
-type CountKnownRefParams struct {
-	ProjectID int64  `json:"project_id"`
-	GitBranch string `json:"git_branch"`
-}
-
-func (q *Queries) CountKnownRef(ctx context.Context, arg CountKnownRefParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, countKnownRef, arg.ProjectID, arg.GitBranch)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
-}
-
 const countRetiredVersion = `-- name: CountRetiredVersion :one
 SELECT COUNT(*) FROM retired_versions WHERE project_id = ? AND version = ?
 `
@@ -110,44 +80,21 @@ func (q *Queries) DeleteReleaseRow(ctx context.Context, id int64) error {
 	return err
 }
 
-const getRefAbsentSince = `-- name: GetRefAbsentSince :one
-SELECT first_absent_at FROM absent_refs WHERE project_id = ? AND git_branch = ?
-`
-
-type GetRefAbsentSinceParams struct {
-	ProjectID int64  `json:"project_id"`
-	GitBranch string `json:"git_branch"`
-}
-
-func (q *Queries) GetRefAbsentSince(ctx context.Context, arg GetRefAbsentSinceParams) (time.Time, error) {
-	row := q.db.QueryRowContext(ctx, getRefAbsentSince, arg.ProjectID, arg.GitBranch)
-	var first_absent_at time.Time
-	err := row.Scan(&first_absent_at)
-	return first_absent_at, err
-}
-
 const getRetentionSettings = `-- name: GetRetentionSettings :one
-SELECT keep_n, recency_hours, branch_keep_n, branch_ttl_days, deleted_branch_days FROM retention_settings WHERE id = 1
+SELECT keep_n, branch_keep_n, recency_hours, deleted_branch_days FROM retention_settings WHERE id = 1
 `
 
 type GetRetentionSettingsRow struct {
 	KeepN             int64 `json:"keep_n"`
-	RecencyHours      int64 `json:"recency_hours"`
 	BranchKeepN       int64 `json:"branch_keep_n"`
-	BranchTtlDays     int64 `json:"branch_ttl_days"`
+	RecencyHours      int64 `json:"recency_hours"`
 	DeletedBranchDays int64 `json:"deleted_branch_days"`
 }
 
 func (q *Queries) GetRetentionSettings(ctx context.Context) (GetRetentionSettingsRow, error) {
 	row := q.db.QueryRowContext(ctx, getRetentionSettings)
 	var i GetRetentionSettingsRow
-	err := row.Scan(
-		&i.KeepN,
-		&i.RecencyHours,
-		&i.BranchKeepN,
-		&i.BranchTtlDays,
-		&i.DeletedBranchDays,
-	)
+	err := row.Scan(&i.KeepN, &i.BranchKeepN, &i.RecencyHours, &i.DeletedBranchDays)
 	return i, err
 }
 
@@ -394,7 +341,6 @@ WHERE r.published = 1
   AND r.created_at < datetime(?1)
   AND r.id NOT IN (SELECT release_id FROM oci_tags)
   AND r.id NOT IN (SELECT release_id FROM artifacts WHERE kind = 'docker')
-  AND r.version_num < (SELECT MAX(r4.version_num) FROM releases r4 WHERE r4.project_id = r.project_id AND r4.published = 1)
   AND CASE WHEN r.git_branch = p.default_branch THEN
       (SELECT COUNT(*) FROM releases r2
         WHERE r2.project_id = r.project_id AND r2.git_branch = r.git_branch
@@ -403,18 +349,14 @@ WHERE r.published = 1
       (SELECT COUNT(*) FROM releases r2
         WHERE r2.project_id = r.project_id AND r2.git_branch = r.git_branch
           AND r2.published = 1 AND r2.version_num > r.version_num) >= max(?3, 1)
-      OR EXISTS (SELECT 1 FROM deleted_branches d
-        WHERE d.project_id = r.project_id AND d.branch = r.git_branch
-          AND d.deleted_at < datetime(?4))
   END
 ORDER BY r.project_id, r.git_branch, r.version_num DESC
 `
 
 type ListEvictableReleasesParams struct {
-	RecencyCutoff   interface{} `json:"recency_cutoff"`
-	KeepN           interface{} `json:"keep_n"`
-	BranchKeepN     interface{} `json:"branch_keep_n"`
-	BranchTtlCutoff interface{} `json:"branch_ttl_cutoff"`
+	RecencyCutoff interface{} `json:"recency_cutoff"`
+	KeepN         interface{} `json:"keep_n"`
+	BranchKeepN   interface{} `json:"branch_keep_n"`
 }
 
 type ListEvictableReleasesRow struct {
@@ -426,21 +368,17 @@ type ListEvictableReleasesRow struct {
 	VersionNum  int64  `json:"version_num"`
 }
 
-// Published releases the policy evicts. The default branch keeps
-// max(keep_n, 1) releases, so its tip is always kept. Every other branch keeps
-// max(branch_keep_n, 1), and loses all of them once GitHub deleted the branch
-// before branch_ttl_cutoff. The project's newest published
-// release, anything newer than the recency cutoff, tagged releases and
-// pushed-docker releases (their blobs live in project-scoped oci_blob_links)
-// are never evicted. ListReleaseRetentionFacts and SumReclaimableBytes repeat
-// this predicate; the three must agree.
+// Published releases past keep-N on each (project, git_branch). A release is
+// evictable when at least max(keep_n, 1) NEWER published releases exist on the
+// same branch. The max(..., 1) floor means the per-branch tip (zero newer) is
+// ALWAYS kept, even if keep_n is set to 0 -- so eviction can never remove a
+// branch's latest published build (which /dl/.../branch/... resolves). Also
+// excludes anything newer than the recency cutoff, tagged releases, and
+// pushed-docker releases (their blobs live in project-scoped oci_blob_links, not
+// release-cascade-able). Correlated-subquery form (sqlc's SQLite analyzer does
+// not support window-fn aliases in WHERE).
 func (q *Queries) ListEvictableReleases(ctx context.Context, arg ListEvictableReleasesParams) ([]ListEvictableReleasesRow, error) {
-	rows, err := q.db.QueryContext(ctx, listEvictableReleases,
-		arg.RecencyCutoff,
-		arg.KeepN,
-		arg.BranchKeepN,
-		arg.BranchTtlCutoff,
-	)
+	rows, err := q.db.QueryContext(ctx, listEvictableReleases, arg.RecencyCutoff, arg.KeepN, arg.BranchKeepN)
 	if err != nil {
 		return nil, err
 	}
@@ -799,19 +737,12 @@ func (q *Queries) ListReleaseBlobKeys(ctx context.Context, releaseID int64) ([]L
 const listReleaseRetentionFacts = `-- name: ListReleaseRetentionFacts :many
 SELECT r.id, r.project_id, p.name AS project_name, r.version, r.version_num,
        r.git_branch, r.published, r.draft, r.created_at,
+       CAST(r.git_branch = p.default_branch AS INTEGER) AS on_default_branch,
        (SELECT COUNT(*) FROM releases r2
          WHERE r2.project_id = r.project_id
            AND r2.git_branch = r.git_branch
            AND r2.published = 1
            AND r2.version_num > r.version_num) AS newer_published_on_branch,
-       CAST(r.git_branch = p.default_branch AS INTEGER) AS on_default_branch,
-       CAST(EXISTS (SELECT 1 FROM deleted_branches d
-         WHERE d.project_id = r.project_id AND d.branch = r.git_branch
-           AND d.deleted_at < datetime(?1)) AS INTEGER) AS branch_expired,
-       CAST(EXISTS (SELECT 1 FROM deleted_branches d
-         WHERE d.project_id = r.project_id AND d.branch = r.git_branch) AS INTEGER) AS branch_deleted,
-       CAST(r.version_num = COALESCE((SELECT MAX(r4.version_num) FROM releases r4
-         WHERE r4.project_id = r.project_id AND r4.published = 1), -1) AS INTEGER) AS project_newest,
        (SELECT COUNT(*) FROM oci_tags t WHERE t.release_id = r.id) AS oci_tag_count,
        (SELECT COUNT(*) FROM artifacts a WHERE a.release_id = r.id AND a.kind = 'docker') AS docker_artifact_count
 FROM releases r
@@ -829,23 +760,19 @@ type ListReleaseRetentionFactsRow struct {
 	Published              bool      `json:"published"`
 	Draft                  bool      `json:"draft"`
 	CreatedAt              time.Time `json:"created_at"`
-	NewerPublishedOnBranch int64     `json:"newer_published_on_branch"`
 	OnDefaultBranch        int64     `json:"on_default_branch"`
-	BranchExpired          int64     `json:"branch_expired"`
-	BranchDeleted          int64     `json:"branch_deleted"`
-	ProjectNewest          int64     `json:"project_newest"`
+	NewerPublishedOnBranch int64     `json:"newer_published_on_branch"`
 	OciTagCount            int64     `json:"oci_tag_count"`
 	DockerArtifactCount    int64     `json:"docker_artifact_count"`
 }
 
 // One row per release with the facts the keep-N and abandoned queries decide on:
-// how many newer published releases share its branch, whether that branch is the
-// default one or has expired, whether it is the project's newest release,
-// whether an OCI tag or a docker artifact pins it, and its published/draft
-// state. The inventory turns these into a per-file hold reason, so an operator
-// can see WHY a release is kept instead of only that it is.
-func (q *Queries) ListReleaseRetentionFacts(ctx context.Context, branchTtlCutoff interface{}) ([]ListReleaseRetentionFactsRow, error) {
-	rows, err := q.db.QueryContext(ctx, listReleaseRetentionFacts, branchTtlCutoff)
+// how many newer published releases share its branch, whether an OCI tag or a
+// docker artifact pins it, and its published/draft state. The inventory turns
+// these into a per-file hold reason, so an operator can see WHY a release is
+// kept instead of only that it is.
+func (q *Queries) ListReleaseRetentionFacts(ctx context.Context) ([]ListReleaseRetentionFactsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listReleaseRetentionFacts)
 	if err != nil {
 		return nil, err
 	}
@@ -863,11 +790,8 @@ func (q *Queries) ListReleaseRetentionFacts(ctx context.Context, branchTtlCutoff
 			&i.Published,
 			&i.Draft,
 			&i.CreatedAt,
-			&i.NewerPublishedOnBranch,
 			&i.OnDefaultBranch,
-			&i.BranchExpired,
-			&i.BranchDeleted,
-			&i.ProjectNewest,
+			&i.NewerPublishedOnBranch,
 			&i.OciTagCount,
 			&i.DockerArtifactCount,
 		); err != nil {
@@ -884,37 +808,6 @@ func (q *Queries) ListReleaseRetentionFacts(ctx context.Context, branchTtlCutoff
 	return items, nil
 }
 
-const markRefAbsent = `-- name: MarkRefAbsent :exec
-INSERT OR IGNORE INTO absent_refs (project_id, git_branch, first_absent_at)
-VALUES (?1, ?2, datetime(?3))
-`
-
-type MarkRefAbsentParams struct {
-	ProjectID     int64       `json:"project_id"`
-	GitBranch     string      `json:"git_branch"`
-	FirstAbsentAt interface{} `json:"first_absent_at"`
-}
-
-// Keeps the first time, so a later pass does not restart the wait.
-func (q *Queries) MarkRefAbsent(ctx context.Context, arg MarkRefAbsentParams) error {
-	_, err := q.db.ExecContext(ctx, markRefAbsent, arg.ProjectID, arg.GitBranch, arg.FirstAbsentAt)
-	return err
-}
-
-const markRefKnown = `-- name: MarkRefKnown :exec
-INSERT OR IGNORE INTO known_refs (project_id, git_branch) VALUES (?, ?)
-`
-
-type MarkRefKnownParams struct {
-	ProjectID int64  `json:"project_id"`
-	GitBranch string `json:"git_branch"`
-}
-
-func (q *Queries) MarkRefKnown(ctx context.Context, arg MarkRefKnownParams) error {
-	_, err := q.db.ExecContext(ctx, markRefKnown, arg.ProjectID, arg.GitBranch)
-	return err
-}
-
 const retireReleaseVersion = `-- name: RetireReleaseVersion :exec
 INSERT OR IGNORE INTO retired_versions (project_id, version, version_num)
 SELECT project_id, version, version_num FROM releases WHERE releases.id = ? AND published = 1
@@ -928,25 +821,18 @@ func (q *Queries) RetireReleaseVersion(ctx context.Context, id int64) error {
 }
 
 const seedRetentionSettings = `-- name: SeedRetentionSettings :exec
-INSERT OR IGNORE INTO retention_settings (id, keep_n, recency_hours, branch_keep_n, branch_ttl_days, deleted_branch_days) VALUES (1, ?, ?, ?, ?, ?)
+INSERT OR IGNORE INTO retention_settings (id, keep_n, branch_keep_n, recency_hours, deleted_branch_days) VALUES (1, ?, ?, ?, ?)
 `
 
 type SeedRetentionSettingsParams struct {
 	KeepN             int64 `json:"keep_n"`
-	RecencyHours      int64 `json:"recency_hours"`
 	BranchKeepN       int64 `json:"branch_keep_n"`
-	BranchTtlDays     int64 `json:"branch_ttl_days"`
+	RecencyHours      int64 `json:"recency_hours"`
 	DeletedBranchDays int64 `json:"deleted_branch_days"`
 }
 
 func (q *Queries) SeedRetentionSettings(ctx context.Context, arg SeedRetentionSettingsParams) error {
-	_, err := q.db.ExecContext(ctx, seedRetentionSettings,
-		arg.KeepN,
-		arg.RecencyHours,
-		arg.BranchKeepN,
-		arg.BranchTtlDays,
-		arg.DeletedBranchDays,
-	)
+	_, err := q.db.ExecContext(ctx, seedRetentionSettings, arg.KeepN, arg.BranchKeepN, arg.RecencyHours, arg.DeletedBranchDays)
 	return err
 }
 
@@ -958,7 +844,6 @@ WITH evictable AS (
       AND r.created_at < datetime(?1)
       AND r.id NOT IN (SELECT release_id FROM oci_tags)
       AND r.id NOT IN (SELECT release_id FROM artifacts WHERE kind = 'docker')
-      AND r.version_num < (SELECT MAX(r4.version_num) FROM releases r4 WHERE r4.project_id = r.project_id AND r4.published = 1)
       AND CASE WHEN r.git_branch = p.default_branch THEN
           (SELECT COUNT(*) FROM releases r2
             WHERE r2.project_id = r.project_id AND r2.git_branch = r.git_branch
@@ -967,9 +852,6 @@ WITH evictable AS (
           (SELECT COUNT(*) FROM releases r2
             WHERE r2.project_id = r.project_id AND r2.git_branch = r.git_branch
               AND r2.published = 1 AND r2.version_num > r.version_num) >= max(?3, 1)
-          OR EXISTS (SELECT 1 FROM deleted_branches d
-            WHERE d.project_id = r.project_id AND d.branch = r.git_branch
-              AND d.deleted_at < datetime(?4))
       END
 )
 SELECT CAST(
@@ -982,10 +864,9 @@ AS INTEGER) AS reclaimable_bytes
 `
 
 type SumReclaimableBytesParams struct {
-	RecencyCutoff   interface{} `json:"recency_cutoff"`
-	KeepN           interface{} `json:"keep_n"`
-	BranchKeepN     interface{} `json:"branch_keep_n"`
-	BranchTtlCutoff interface{} `json:"branch_ttl_cutoff"`
+	RecencyCutoff interface{} `json:"recency_cutoff"`
+	KeepN         interface{} `json:"keep_n"`
+	BranchKeepN   interface{} `json:"branch_keep_n"`
 }
 
 // UPPER BOUND on bytes keep-N would free: the logical sizes of evictable releases'
@@ -993,44 +874,31 @@ type SumReclaimableBytesParams struct {
 // blobs still shared with surviving releases, so it overestimates; the gc CLI and
 // sweeper report the exact post-refcount figure.
 func (q *Queries) SumReclaimableBytes(ctx context.Context, arg SumReclaimableBytesParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, sumReclaimableBytes,
-		arg.RecencyCutoff,
-		arg.KeepN,
-		arg.BranchKeepN,
-		arg.BranchTtlCutoff,
-	)
+	row := q.db.QueryRowContext(ctx, sumReclaimableBytes, arg.RecencyCutoff, arg.KeepN, arg.BranchKeepN)
 	var reclaimable_bytes int64
 	err := row.Scan(&reclaimable_bytes)
 	return reclaimable_bytes, err
 }
 
 const updateRetentionSettings = `-- name: UpdateRetentionSettings :exec
-INSERT INTO retention_settings (id, keep_n, recency_hours, branch_keep_n, branch_ttl_days, deleted_branch_days, updated_at)
-VALUES (1, ?, ?, ?, ?, ?, datetime('now'))
+INSERT INTO retention_settings (id, keep_n, branch_keep_n, recency_hours, deleted_branch_days, updated_at)
+VALUES (1, ?, ?, ?, ?, datetime('now'))
 ON CONFLICT(id) DO UPDATE SET
     keep_n = excluded.keep_n,
-    recency_hours = excluded.recency_hours,
     branch_keep_n = excluded.branch_keep_n,
-    branch_ttl_days = excluded.branch_ttl_days,
+    recency_hours = excluded.recency_hours,
     deleted_branch_days = excluded.deleted_branch_days,
     updated_at = datetime('now')
 `
 
 type UpdateRetentionSettingsParams struct {
 	KeepN             int64 `json:"keep_n"`
-	RecencyHours      int64 `json:"recency_hours"`
 	BranchKeepN       int64 `json:"branch_keep_n"`
-	BranchTtlDays     int64 `json:"branch_ttl_days"`
+	RecencyHours      int64 `json:"recency_hours"`
 	DeletedBranchDays int64 `json:"deleted_branch_days"`
 }
 
 func (q *Queries) UpdateRetentionSettings(ctx context.Context, arg UpdateRetentionSettingsParams) error {
-	_, err := q.db.ExecContext(ctx, updateRetentionSettings,
-		arg.KeepN,
-		arg.RecencyHours,
-		arg.BranchKeepN,
-		arg.BranchTtlDays,
-		arg.DeletedBranchDays,
-	)
+	_, err := q.db.ExecContext(ctx, updateRetentionSettings, arg.KeepN, arg.BranchKeepN, arg.RecencyHours, arg.DeletedBranchDays)
 	return err
 }

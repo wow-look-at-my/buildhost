@@ -1293,15 +1293,14 @@ const renderRetention = function (d: RetentionData): void {
     }
 
     var html = "<h1>Retention &amp; Garbage Collection</h1>";
-    html += '<div class="card"><p class="muted">Eviction keeps the newest <strong>keep-N</strong> published releases on each project&#39;s default branch and the newest <strong>branch keep-N</strong> on every other branch. Once GitHub deletes a branch, its releases are kept for the configured number of days and then evicted, tip included. buildhost learns of a deletion from the GitHub <code>delete</code> webhook, or when a run lists the repo&#39;s branches. Abandoned uploads are swept, then any blob nothing else references is deleted. The default branch&#39;s latest build, the project&#39;s newest release, tagged images, pushed-docker builds, and anything inside the recency guard are <strong>never</strong> deleted. Nothing happens until you run it below (or enable the background sweeper on the <a href="#/settings">Settings</a> page).</p><p>' + sweeper + "</p></div>";
+    html += '<div class="card"><p class="muted">Eviction keeps the newest <strong>keep-N</strong> published releases on each project&#39;s default branch and the newest <strong>branch keep-N</strong> on every other branch. Abandoned uploads are swept, then any blob nothing else references is deleted. Each branch&#39;s latest build, tagged images, pushed-docker builds, and anything inside the recency guard are <strong>never</strong> deleted. The builds of a branch GitHub no longer lists are deleted by the <strong>Deleted branches</strong> pass below. Nothing happens until you run it below (or enable the background sweeper on the <a href="#/settings">Settings</a> page).</p><p>' + sweeper + "</p></div>";
 
     html += '<div class="card"><h2>Policy</h2><form id="retention-form">';
     html += '<div style="display:flex;gap:24px;flex-wrap:wrap;align-items:flex-end">';
     html += '<label>Keep on default branch<br><input class="form-input form-input-sm" type="number" id="ret-keepn" min="0" max="100000" value="' + h(d.keep_n) + '"></label>';
     html += '<label>Keep on other branches<br><input class="form-input form-input-sm" type="number" id="ret-branch-keepn" min="0" max="100000" value="' + h(d.branch_keep_n) + '"></label>';
-    html += '<label>Keep after branch deleted on GitHub (days)<br><input class="form-input form-input-sm" type="number" id="ret-branch-ttl" min="0" max="3650" value="' + h(d.branch_ttl_days) + '"></label>';
     html += '<label>Recency guard (hours)<br><input class="form-input form-input-sm" type="number" id="ret-recency" min="0" max="87600" value="' + h(d.recency_hours) + '"></label>';
-    html += '<label>Deleted-branch window (days, 0 = off)<br><input class="form-input form-input-sm" type="number" id="ret-deleted-days" min="0" max="36500" value="' + h(d.deleted_branch_days) + '"></label>';
+    html += '<label><input type="checkbox" id="ret-deleted-on"' + (d.deleted_branch_days > 0 ? " checked" : "") + "> Delete builds of deleted branches</label>";
     html += '<button class="btn btn-primary" type="submit">Save policy</button>';
     html += "</div></form></div>";
 
@@ -1337,7 +1336,7 @@ const renderRetention = function (d: RetentionData): void {
     html += "</div>";
 
     html += '<div class="card"><h2>Deleted branches</h2>';
-    html += '<p class="muted">Deletes every build on a non-default branch that stayed gone from the project&#39;s repo for the whole deleted-branch window in the policy above. The wait counts from the time GitHub recorded the branch deleted, so a branch that went long ago can go at the first delete. When GitHub gives no time, the wait starts at the first check that finds the branch gone. A branch that comes back starts a new wait. A branch, a tag, or an open pull request with that name keeps its builds. So does any branch GitHub does not answer for, and anything inside the recency guard. A build&#39;s branch is a free label, so a name that is gone counts only when there is proof it was a ref of this repo: GitHub&#39;s own history of the repo (its activity log for a branch, a closed pull request for a pull request ref), a publish whose own GitHub token names that ref, or an earlier check that found it. Any other name is <em>unverified</em> and keeps its builds. The version of a deleted build is never given to another build. Site deployments are not included: a site stores a sanitized branch name, so GitHub cannot confirm it.</p>';
+    html += '<p class="muted">Reads the branch list of each project&#39;s repo from GitHub. A build whose branch is not the default and is not in that list is deleted. A repo whose branch list does not load keeps all its builds, and so does anything inside the recency guard. The version of a deleted build is never given to another build. Site deployments are not included: a site stores a sanitized branch name, so GitHub cannot confirm it.</p>';
     html += '<div id="deleted-branches" style="margin-top:16px"></div>';
     html += '<div id="deleted-branches-actions" class="row-actions" style="margin-top:16px">';
     html += '<button id="deleted-branches-check" class="btn" onclick="App.checkDeletedBranches()">Check branches on GitHub</button> ';
@@ -1354,16 +1353,15 @@ const renderRetention = function (d: RetentionData): void {
             var keepN = wholeNumberInput("ret-keepn");
             var recency = wholeNumberInput("ret-recency");
             var branchKeepN = wholeNumberInput("ret-branch-keepn");
-            var branchTTL = wholeNumberInput("ret-branch-ttl");
-            var deletedDays = wholeNumberInput("ret-deleted-days");
-            if (keepN === null || recency === null || branchKeepN === null || branchTTL === null || deletedDays === null) {
+            var deletedDays = (document.getElementById("ret-deleted-on") as HTMLInputElement).checked ? 1 : 0;
+            if (keepN === null || recency === null || branchKeepN === null) {
                 alert("Each policy value must be a whole number. Nothing was saved.");
                 return;
             }
             fetch("/api/retention", {
                 method: "PUT",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ keep_n: keepN, recency_hours: recency, branch_keep_n: branchKeepN, branch_ttl_days: branchTTL, deleted_branch_days: deletedDays })
+                body: JSON.stringify({ keep_n: keepN, recency_hours: recency, branch_keep_n: branchKeepN, deleted_branch_days: deletedDays })
             }).then(function (res) {
                 if (!res.ok) return res.text().then(function (t) { alert("Error: " + t); });
                 return res.json().then(renderRetention);
@@ -1448,16 +1446,10 @@ const runRetention = function (): void {
     }).catch(function (e) { alert(failText("run GC", e)); });
 };
 
-const BRANCH_STATE_BADGE: Record<string, string> = { deleted: "danger", absent: "neutral", unverified: "neutral", present: "success", default: "info", unknown: "warning" };
+const BRANCH_STATE_BADGE: Record<string, string> = { deleted: "danger", present: "success", default: "info", unknown: "warning" };
 
-// branchNote says when a gone branch was first seen gone, and when its builds can go.
 const branchNote = function (b: RetentionBranch): string {
-    if (b.error) return b.error;
-    if (b.state === "unverified") return "not on GitHub, and nothing shows it was ever a ref of this repo: builds kept";
-    if (!b.absent_since) return "";
-    var note = "gone since " + new Date(b.absent_since).toLocaleDateString();
-    if (b.state === "absent") note += ", builds kept until " + new Date(b.delete_after).toLocaleDateString();
-    return note;
+    return b.error;
 };
 
 const renderDeletedBranches = function (rep: DeletedBranchesReport): void {
@@ -1474,7 +1466,7 @@ const renderDeletedBranches = function (rep: DeletedBranchesReport): void {
     html += '<table class="data-table"><thead><tr><th>Project</th><th>Repo</th><th>Branch</th><th>Builds</th><th>GitHub</th></tr></thead><tbody>';
     if (branches.length === 0) {
         html += '<tr><td colspan="5" class="empty">' + (rep.deleted_branch_days === 0
-            ? "The deleted-branch window is 0, so this pass is off"
+            ? "This pass is off in the policy above"
             : "No non-default branch builds outside the recency guard") + "</td></tr>";
     }
     for (var i = 0; i < branches.length; i++) html += branchRow(branches[i]);
@@ -2070,7 +2062,7 @@ const demoData: Record<string, unknown> = {
         ]
     },
     "/retention": {
-        keep_n: 10, recency_hours: 24, branch_keep_n: 1, branch_ttl_days: 7, deleted_branch_days: 30, sweeper_enabled: false, sweeper_enforce: false,
+        keep_n: 10, recency_hours: 24, branch_keep_n: 1, deleted_branch_days: 30, sweeper_enabled: false, sweeper_enforce: false,
         preview: {
             enforced: false, release_count: 3, keep_n_count: 2, abandoned_count: 1,
             blobs: 4, blobs_retained: 1, reclaimable_bytes: 18874368,
@@ -2089,11 +2081,9 @@ const demoData: Record<string, unknown> = {
             { project_name: "myapp", project_id: 1, branch: "feature-x", version: "4", reason: "deleted-branch" }
         ],
         branches: [
-            { project_name: "myapp", github_repo: "myorg/myapp", branch: "feature-x", state: "deleted", error: "", releases: 2, absent_since: "2026-01-02T00:00:00Z", delete_after: "2026-02-01T00:00:00Z" },
-            { project_name: "myapp", github_repo: "myorg/myapp", branch: "old-idea", state: "absent", error: "", releases: 1, absent_since: "2026-02-10T00:00:00Z", delete_after: "2026-03-12T00:00:00Z" },
-            { project_name: "myapp", github_repo: "myorg/myapp", branch: "release", state: "present", error: "", releases: 3, absent_since: "", delete_after: "" },
-            { project_name: "myapp", github_repo: "myorg/myapp", branch: "nightly", state: "unverified", error: "", releases: 4, absent_since: "", delete_after: "" },
-            { project_name: "cli-tool", github_repo: "myorg/cli-tool", branch: "fix-y", state: "unknown", error: "GitHub answered 403 for myorg/cli-tool/branches/fix-y", releases: 1, absent_since: "", delete_after: "" }
+            { project_name: "myapp", github_repo: "myorg/myapp", branch: "feature-x", state: "deleted", error: "", releases: 2 },
+            { project_name: "myapp", github_repo: "myorg/myapp", branch: "release", state: "present", error: "", releases: 3 },
+            { project_name: "cli-tool", github_repo: "myorg/cli-tool", branch: "fix-y", state: "unknown", error: "GitHub answered 403 for the branches of myorg/cli-tool", releases: 1 }
         ]
     },
     "/retention/inventory": {

@@ -102,7 +102,7 @@ func ParseByteSize(s string) (int64, error) {
 	return n * mult, nil
 }
 
-// MaxRetentionDeletedBranchDays is the largest deleted-branch window, in days.
+// MaxRetentionDeletedBranchDays is the largest value the deleted-branch switch takes.
 const MaxRetentionDeletedBranchDays = 36500
 
 type Config struct {
@@ -136,11 +136,10 @@ type Config struct {
 	// Retention / garbage collection. Report-only by default: nothing is deleted
 	RetentionKeepN        int // published releases kept on a project's default branch
 	RetentionBranchKeepN  int // published releases kept on every other branch
-	RetentionBranchTTL    int
 	RetentionInterval     time.Duration
 	RetentionRecencyGuard time.Duration // never evict releases newer than this
 	RetentionEnforce      bool          // actually delete; false = report-only
-	// RetentionDeletedBranchDays seeds the stored deleted-branch window, in days; the dashboard owns the value after that.
+	// RetentionDeletedBranchDays seeds the stored switch of the deleted-branch pass, and zero is off. The dashboard owns the value after that.
 	RetentionDeletedBranchDays int
 
 	// Run files: how long a run's files outlive the run, and the free disk share below which ended runs go sooner.
@@ -369,7 +368,6 @@ func loadWith(lk func(name string) (string, bool)) Config {
 
 		RetentionKeepN:             10,
 		RetentionBranchKeepN:       1,
-		RetentionBranchTTL:         7,
 		RetentionDeletedBranchDays: 30,
 		RetentionInterval:          0,
 		RetentionRecencyGuard:      24 * time.Hour,
@@ -486,12 +484,7 @@ func loadWith(lk func(name string) (string, bool)) Config {
 			c.RetentionBranchKeepN = n
 		}
 	}
-	if v := get("BUILDHOST_RETENTION_BRANCH_TTL_DAYS"); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
-			c.RetentionBranchTTL = n
-		}
-	}
-	if v := get("BUILDHOST_RETENTION_DELETED_BRANCH_DAYS"); v != "" {
+ 	if v := get("BUILDHOST_RETENTION_DELETED_BRANCH_DAYS"); v != "" {
 		// The Retention page has the same bound. A larger value overflows the window to a short one.
 		if n, err := strconv.Atoi(v); err == nil && n >= 0 && n <= MaxRetentionDeletedBranchDays {
 			c.RetentionDeletedBranchDays = n

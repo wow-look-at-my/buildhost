@@ -107,7 +107,6 @@ var serveCmd = &cobra.Command{
 			KeepN:             cfg.RetentionKeepN,
 			RecencyHours:      int(cfg.RetentionRecencyGuard.Hours()),
 			BranchKeepN:       cfg.RetentionBranchKeepN,
-			BranchTTLDays:     cfg.RetentionBranchTTL,
 			DeletedBranchDays: cfg.RetentionDeletedBranchDays,
 		}); err != nil {
 			return fmt.Errorf("seed retention settings: %w", err)

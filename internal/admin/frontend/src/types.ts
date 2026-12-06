@@ -316,12 +316,9 @@ export interface RetentionBranch {
     project_name: string;
     github_repo: string;
     branch: string;
-    state: "deleted" | "absent" | "unverified" | "present" | "default" | "unknown";
+    state: "deleted" | "present" | "default" | "unknown";
     error: string;
     releases: number;
-    // RFC 3339 times, empty for a branch that is not gone.
-    absent_since: string;
-    delete_after: string;
 }
 
 export interface DeletedBranchesReport extends RetentionPreview {
@@ -356,9 +353,8 @@ export interface DeletedBranchJob {
 
 export interface RetentionData {
     keep_n: number;
-    recency_hours: number;
     branch_keep_n: number;
-    branch_ttl_days: number;
+    recency_hours: number;
     deleted_branch_days: number;
     sweeper_enabled: boolean;
     sweeper_enforce: boolean;

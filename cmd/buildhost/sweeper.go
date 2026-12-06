@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/wow-look-at-my/buildhost/internal/admin"
-	"github.com/wow-look-at-my/buildhost/internal/auth"
 	"github.com/wow-look-at-my/buildhost/internal/config"
 	"github.com/wow-look-at-my/buildhost/internal/db"
 	"github.com/wow-look-at-my/buildhost/internal/retention"
@@ -65,8 +64,7 @@ func retentionSweep(ctx context.Context, cfg config.Config, database *db.DB, sto
 		return
 	}
 	ret := retention.New(database, store, retention.ConfigFromSettings(settings, cfg.RetentionEnforce)).
-		WithRecordDeleter(recordDeleterFor(cfg)).
-		WithBranchLister(auth.GitHubBranches)
+		WithRecordDeleter(recordDeleterFor(cfg))
 	rep, err := ret.Run(ctx)
 	if err != nil {
 		slog.Error("retention sweep failed", "err", err)
