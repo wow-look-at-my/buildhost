@@ -113,4 +113,3 @@ func TestRepoView_Branches_FailedPageIsAnError(t *testing.T) {
 	assert.Error(t, err, "a missing name must never read as a deleted branch")
 	assert.Nil(t, names)
 }
-
