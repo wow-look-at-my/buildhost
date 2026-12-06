@@ -17,7 +17,7 @@ import (
 type RetentionSettings struct {
 	KeepN        int
 	RecencyHours int
-	// DeletedBranchDays is how long a branch must stay gone from GitHub before the deleted-branch pass removes its builds.
+	// DeletedBranchDays is the switch of the deleted-branch pass: zero is off, any other value is on.
 	DeletedBranchDays int
 }
 

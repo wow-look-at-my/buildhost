@@ -26,21 +26,17 @@ The Retention page has a **Deleted branches** card. It runs a separate pass in `
 - `GET /api/retention/deleted-branches/jobs/current?since=N` returns the latest check: its state, the branch total, the GitHub request it waits on, and the branch answers from index `N` on. The dashboard polls it each second, adds each answer as it arrives, and shows the full report when the state is `done`. A check outlives the page, so the page shows it again when it opens.
 - `POST /api/retention/deleted-branches/delete` with `{"job_id": N}` deletes, in that request, the builds that finished check `N` listed (`DeleteBranchReleases`). It asks GitHub nothing and has the same in-flight guard. It acts only on the latest check, once per check, and skips a listed release that is already gone.
 
-The check lists every release older than the recency guard on a branch other than its project's default, for projects with a `github_repo`. It then asks GitHub about each branch through the mirror.
+The check lists every release older than the recency guard on a branch other than its project's default, for projects with a `github_repo`. It then reads each repository and its full branch list from GitHub through the mirror (`auth.RepoView.Branches`).
 
 `buildhost gc` does not run this pass: only the dashboard does, because the dashboard shows a preview first.
 
-The builds of a gone branch go only after the branch stayed gone for the deleted-branch window. The wait counts from the time GitHub recorded the deletion. `auth.RepoView.Ref` reads that time from the repository's activity log, or from `closed_at` for a pull request ref. A branch that went before buildhost had this pass therefore goes at the first delete, when the window passed since GitHub's time. When GitHub gives no time, the first pass that finds the branch gone records the time in `absent_refs`, and a preview counts as a pass. The builds then go when a later pass finds the branch still gone and the window passed since that time.
+The rule is one line. A build goes when its repository answers, the branch list loads in full. The list does not hold the build's `git_branch`. The pass keeps no state and has no wait.
 
-A pass that finds the branch again removes the record, so a branch that was deleted and pushed again starts a new wait. The window is `deleted_branch_days` in the policy, set on the Retention page and seeded from `BUILDHOST_RETENTION_DELETED_BRANCH_DAYS`.
+A release's `git_branch` is a free label. A tag name, a pull request ref such as `8/merge`. A fork's branch and a channel name are not in the branch list, so their builds go too.
 
-A window of 0 turns the pass off.
+A repository that does not answer, or a branch list with a page that fails, gives every branch of that repository the state `unknown`. Its builds stay, and the row shows GitHub's error.
 
-A release's `git_branch` is a free label. A publisher can record a fork's branch, a channel name or a commit there, and GitHub has none of them. The pass therefore deletes only for a name in `known_refs`, which holds each ref buildhost has proof of. A publish adds the name when its own OIDC token comes from the project's repository and names that ref (`refNamesBranch` in `internal/api/releases.go`). A pass adds the name when it finds the ref on GitHub. A pass also adds the name when GitHub's history proves it.
-
-This covers any entry for the branch in the repository's activity log, or a closed pull request for a pull request ref. That history is the proof for a branch that went before buildhost recorded anything. Any other name that is gone gets the state `unverified`, and its builds stay. A deleted tag has no history on GitHub. It stays `unverified` unless a publish or an earlier pass proved it.
-
-A release published before this table existed has no proof until a pass finds its branch on GitHub.
+The policy switch is `deleted_branch_days`, set on the Retention page and seeded from `BUILDHOST_RETENTION_DELETED_BRANCH_DAYS`. A value of 0 turns the pass off. Any other value turns it on.
 
 ## A deleted version is never used again
 
@@ -48,7 +44,7 @@ A download URL of a published release is served as immutable. A cache can hold i
 
 A build records `GITHUB_REF_NAME`. A branch name can also be a tag or `<pr>/merge`. A release goes only when GitHub answered for the repository, the name is not its live default branch. GitHub answered 404 for a branch and a tag of that name. A `<pr>/merge` name goes when its pull request is closed or missing, and no branch or tag carries that name. Any other answer marks the branch `unknown` and keeps it.
 
-One credential reads a repository and all of its refs (`auth.OpenRepoView`). GitHub answers 404 for a private repository that a credential cannot read, so a second credential turns that 404 into a deleted branch. The pass also compares GitHub's repository id with the `github_repo_id` the project records. A different id means another repository holds the name now, and every branch of that project stays `unknown`.
+One credential reads a repository and its branch list (`auth.OpenRepoView`).
 
 Inside a deleted branch nothing is pinned: the tip, drafts, OCI tags and docker releases all go. Site deployments are out of scope, because a site stores a sanitized branch name that GitHub cannot confirm.
 
