@@ -1335,7 +1335,7 @@ const renderRetention = function (d: RetentionData): void {
     html += "</div>";
 
     html += '<div class="card"><h2>Deleted branches</h2>';
-    html += '<p class="muted">Reads the branch list of each project&#39;s repo from GitHub. A build whose branch is not the default and is not in that list is deleted. A tag name, a pull request ref and any other label count as a branch that is gone. A repo whose branch list does not load keeps all its builds, and so does anything inside the recency guard. The version of a deleted build is never given to another build. Site deployments are not included: a site stores a sanitized branch name, so GitHub cannot confirm it.</p>';
+    html += '<p class="muted">Reads the branch list of each project&#39;s repo from GitHub. A build whose branch is not the default and is not in that list is deleted. A repo whose branch list does not load keeps all its builds, and so does anything inside the recency guard. The version of a deleted build is never given to another build. Site deployments are not included: a site stores a sanitized branch name, so GitHub cannot confirm it.</p>';
     html += '<div id="deleted-branches" style="margin-top:16px"></div>';
     html += '<div id="deleted-branches-actions" class="row-actions" style="margin-top:16px">';
     html += '<button id="deleted-branches-check" class="btn" onclick="App.checkDeletedBranches()">Check branches on GitHub</button> ';

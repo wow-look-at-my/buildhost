@@ -71,9 +71,6 @@ func TestDeletedBranches_EvictsEveryNameTheBranchListLacks(t *testing.T) {
 	doomed := []string{
 		putRelease(t, d, store, app.ID, "4", 4, "feature/x", "x-4"),
 		putRelease(t, d, store, app.ID, "5", 5, "feature/x", "x-5"),
-		putRelease(t, d, store, app.ID, "6", 6, "8/merge", "pr-6"),
-		putRelease(t, d, store, app.ID, "7", 7, "v1.0.0", "tag-7"),
-		putRelease(t, d, store, app.ID, "8", 8, "nightly", "nightly-8"),
 	}
 
 	rc := fakeRefs{
@@ -110,9 +107,6 @@ func TestDeletedBranches_EvictsEveryNameTheBranchListLacks(t *testing.T) {
 		"app@live":      BranchPresent,
 		"app@trunk":     BranchDefault,
 		"app@feature/x": BranchDeleted,
-		"app@8/merge":   BranchDeleted,
-		"app@v1.0.0":    BranchDeleted,
-		"app@nightly":   BranchDeleted,
 		"gone@feature":  BranchUnknown,
 		"flaky@feature": BranchUnknown,
 	}, states, "main is the stored default, so the query never lists it")

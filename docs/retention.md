@@ -32,8 +32,6 @@ The check lists every release older than the recency guard on a branch other tha
 
 The rule is one line. A build goes when its repository answers, the branch list loads in full. The list does not hold the build's `git_branch`. The pass keeps no state and has no wait.
 
-A release's `git_branch` is a free label. A tag name, a pull request ref such as `8/merge`. A fork's branch and a channel name are not in the branch list, so their builds go too.
-
 A repository that does not answer, or a branch list with a page that fails, gives every branch of that repository the state `unknown`. Its builds stay, and the row shows GitHub's error.
 
 The policy switch is `deleted_branch_days`, set on the Retention page and seeded from `BUILDHOST_RETENTION_DELETED_BRANCH_DAYS`. A value of 0 turns the pass off. Any other value turns it on.
