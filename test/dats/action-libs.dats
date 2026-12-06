@@ -61,6 +61,12 @@ tests:
 		stdout:
 			- "publish-libs: all checks passed"
 
+	- desc: a publish records a branch name: the head branch of a pull request, and none for a tag
+	  cmd: node test/actions/branch.test.ts
+	  outputs:
+		stdout:
+			- "branch: all checks passed"
+
 	- desc: the publish step creates a release per project, uploads each platform and publishes, and fails on a bad input or a refused release
 	  cmd: node test/actions/publish.test.ts
 	  outputs:

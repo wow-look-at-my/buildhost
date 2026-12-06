@@ -17,7 +17,7 @@ import (
 type RetentionSettings struct {
 	KeepN        int
 	RecencyHours int
-	// DeletedBranchDays is how long a branch must stay gone from GitHub before the deleted-branch pass removes its builds.
+	// DeletedBranchDays is the switch of the deleted-branch pass: zero is off, any other value is on.
 	DeletedBranchDays int
 }
 
@@ -198,36 +198,6 @@ func (d *DB) ListEvictableReleases(ctx context.Context, keepN int64, recencyCuto
 		RecencyCutoff: sqliteDatetime(recencyCutoff),
 		KeepN:         keepN,
 	})
-}
-
-// A later call keeps the first time.
-func (d *DB) RefAbsentSince(ctx context.Context, projectID int64, branch string, seenAt time.Time) (time.Time, error) {
-	if err := d.q.MarkRefAbsent(ctx, MarkRefAbsentParams{
-		ProjectID: projectID, GitBranch: branch, FirstAbsentAt: sqliteDatetime(seenAt),
-	}); err != nil {
-		return time.Time{}, fmt.Errorf("mark ref absent: %w", err)
-	}
-	since, err := d.q.GetRefAbsentSince(ctx, GetRefAbsentSinceParams{ProjectID: projectID, GitBranch: branch})
-	if err != nil {
-		return time.Time{}, fmt.Errorf("read ref absence: %w", err)
-	}
-	return since, nil
-}
-
-// MarkRefKnown records proof that the ref existed in the project's repository.
-func (d *DB) MarkRefKnown(ctx context.Context, projectID int64, branch string) error {
-	return d.q.MarkRefKnown(ctx, MarkRefKnownParams{ProjectID: projectID, GitBranch: branch})
-}
-
-// IsRefKnown reports whether buildhost has proof that the ref existed.
-func (d *DB) IsRefKnown(ctx context.Context, projectID int64, branch string) (bool, error) {
-	n, err := d.q.CountKnownRef(ctx, CountKnownRefParams{ProjectID: projectID, GitBranch: branch})
-	return n != 0, err
-}
-
-// ClearRefAbsent forgets an absence, for a branch GitHub holds again.
-func (d *DB) ClearRefAbsent(ctx context.Context, projectID int64, branch string) error {
-	return d.q.ClearRefAbsent(ctx, ClearRefAbsentParams{ProjectID: projectID, GitBranch: branch})
 }
 
 // ListDeletedBranchCandidates returns published releases older than ageCutoff
