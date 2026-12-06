@@ -10,6 +10,7 @@ import (
 
 	"github.com/wow-look-at-my/buildhost/internal/auth"
 	"github.com/wow-look-at-my/buildhost/internal/db"
+	"github.com/wow-look-at-my/go-containers/set"
 )
 
 // RefChecker opens a GitHub repository. An error means GitHub did not answer
@@ -23,7 +24,7 @@ type RefChecker interface {
 type RepoRefs interface {
 	DefaultBranch() string
 	// Branches lists every branch. An error means the list is not complete.
-	Branches(ctx context.Context) (map[string]bool, error)
+	Branches(ctx context.Context) (set.Set[string], error)
 }
 
 // GitHubRefChecker asks GitHub through the mirror.
@@ -133,7 +134,7 @@ func (r *Retention) deletedBranches(ctx context.Context, rc RefChecker, enforce 
 	// A repoAnswer with an error keeps every branch of the repository.
 	type repoAnswer struct {
 		defaultBranch string
-		branches      map[string]bool
+		branches      set.Set[string]
 		err           error
 	}
 	repos := map[string]repoAnswer{}
@@ -161,7 +162,7 @@ func (r *Retention) deletedBranches(ctx context.Context, rc RefChecker, enforce 
 				c.State, c.Error = BranchUnknown, ans.err.Error()
 			case row.GitBranch == ans.defaultBranch:
 				c.State = BranchDefault
-			case ans.branches[row.GitBranch]:
+			case ans.branches.Contains(row.GitBranch):
 				c.State = BranchPresent
 			default:
 				c.State = BranchDeleted

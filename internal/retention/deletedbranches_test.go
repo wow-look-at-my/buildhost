@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/wow-look-at-my/buildhost/internal/db"
+	"github.com/wow-look-at-my/go-containers/set"
 )
 
 // fakeRefs is a RefChecker over a fixed branch list per repo.
@@ -17,7 +18,7 @@ type fakeRefs struct {
 	defaults map[string]string
 	branches map[string][]string // repo -> the branches beside the default
 	// noList names each repo that opens and then fails to list its branches.
-	noList map[string]bool
+	noList set.Set[string]
 }
 
 func (f fakeRefs) Open(_ context.Context, repo string) (RepoRefs, error) {
@@ -34,14 +35,12 @@ type fakeRepo struct {
 
 func (r fakeRepo) DefaultBranch() string { return r.f.defaults[r.repo] }
 
-func (r fakeRepo) Branches(context.Context) (map[string]bool, error) {
-	if r.f.noList[r.repo] {
-		return nil, errors.New("GitHub answered 502 for the branches of " + r.repo)
+func (r fakeRepo) Branches(context.Context) (set.Set[string], error) {
+	if r.f.noList.Contains(r.repo) {
+		return set.Set[string]{}, errors.New("GitHub answered 502 for the branches of " + r.repo)
 	}
-	names := map[string]bool{r.f.defaults[r.repo]: true}
-	for _, name := range r.f.branches[r.repo] {
-		names[name] = true
-	}
+	names := set.Of(r.f.defaults[r.repo])
+	names.AddRange(r.f.branches[r.repo]...)
 	return names, nil
 }
 
@@ -81,7 +80,7 @@ func TestDeletedBranches_EvictsEveryNameTheBranchListLacks(t *testing.T) {
 		// GitHub reports trunk as the default although buildhost still stores main.
 		defaults: map[string]string{"o/app": "trunk", "o/flaky": "main"},
 		branches: map[string][]string{"o/app": {"live"}},
-		noList:   map[string]bool{"o/flaky": true},
+		noList:   set.Of("o/flaky"),
 	}
 
 	ret := New(d, store, Config{RecencyGuard: time.Hour, DeletedBranches: true, Enforce: true})

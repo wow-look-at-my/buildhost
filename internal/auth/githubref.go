@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/wow-look-at-my/go-containers/set"
 )
 
 var githubRefHTTPClient = &http.Client{Timeout: 10 * time.Second}
@@ -53,8 +55,8 @@ const branchPageSize = 100
 
 // Branches lists every branch of the repository. An error means the list is
 // not complete, so a caller must not read a missing name as a deleted branch.
-func (v *RepoView) Branches(ctx context.Context) (map[string]bool, error) {
-	names := map[string]bool{}
+func (v *RepoView) Branches(ctx context.Context) (set.Set[string], error) {
+	names := set.New[string]()
 	for page := 1; ; page++ {
 		var items []struct {
 			Name string `json:"name"`
@@ -62,16 +64,16 @@ func (v *RepoView) Branches(ctx context.Context) (map[string]bool, error) {
 		path := fmt.Sprintf("/branches?per_page=%d&page=%d", branchPageSize, page)
 		status, err := githubRefGet(ctx, v.bearer, v.repoPath, path, &items)
 		if err != nil {
-			return nil, err
+			return set.Set[string]{}, err
 		}
 		if status != http.StatusOK {
-			return nil, fmt.Errorf("GitHub answered %d for the branches of %s", status, v.repoPath)
+			return set.Set[string]{}, fmt.Errorf("GitHub answered %d for the branches of %s", status, v.repoPath)
 		}
 		for _, it := range items {
 			if it.Name == "" {
-				return nil, fmt.Errorf("GitHub listed a branch with no name for %s", v.repoPath)
+				return set.Set[string]{}, fmt.Errorf("GitHub listed a branch with no name for %s", v.repoPath)
 			}
-			names[it.Name] = true
+			names.Add(it.Name)
 		}
 		if len(items) < branchPageSize {
 			return names, nil

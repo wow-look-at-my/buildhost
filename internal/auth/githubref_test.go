@@ -83,10 +83,10 @@ func TestRepoView_Branches_ReadsEveryPage(t *testing.T) {
 	SetGitHubToken("second")
 	names, err := v.Branches(ctx)
 	require.NoError(t, err)
-	assert.Len(t, names, branchPageSize+2)
-	assert.True(t, names["b0"])
-	assert.True(t, names["feature/x"], "a name on the second page is in the list")
-	assert.False(t, names["gone"])
+	assert.Equal(t, branchPageSize+2, names.Len())
+	assert.True(t, names.Contains("b0"))
+	assert.True(t, names.Contains("feature/x"), "a name on the second page is in the list")
+	assert.False(t, names.Contains("gone"))
 	assert.Equal(t, "Bearer first", seen["/repos/o/r/branches?per_page=100&page=2"])
 }
 
@@ -99,7 +99,7 @@ func TestRepoView_Branches_FullLastPage(t *testing.T) {
 	require.NoError(t, err)
 	names, err := v.Branches(ctx)
 	require.NoError(t, err)
-	assert.Len(t, names, branchPageSize)
+	assert.Equal(t, branchPageSize, names.Len())
 }
 
 // A page that fails leaves the list incomplete, so there is no list.
@@ -111,5 +111,5 @@ func TestRepoView_Branches_FailedPageIsAnError(t *testing.T) {
 	require.NoError(t, err)
 	names, err := v.Branches(ctx)
 	assert.Error(t, err, "a missing name must never read as a deleted branch")
-	assert.Nil(t, names)
+	assert.True(t, names.IsEmpty())
 }

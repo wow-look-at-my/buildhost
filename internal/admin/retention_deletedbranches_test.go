@@ -34,14 +34,14 @@ func (s stubRefs) Open(_ context.Context, repo string) (retention.RepoRefs, erro
 
 func (stubRefs) DefaultBranch() string { return "main" }
 
-func (s stubRefs) Branches(context.Context) (map[string]bool, error) {
+func (s stubRefs) Branches(context.Context) (set.Set[string], error) {
 	if s.gate != nil {
 		<-s.gate
 	}
-	names := map[string]bool{"main": true}
+	names := set.Of("main")
 	for _, name := range []string{"live", "gone"} {
 		if s.present.Contains(name) {
-			names[name] = true
+			names.Add(name)
 		}
 	}
 	return names, nil
