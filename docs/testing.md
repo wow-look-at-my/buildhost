@@ -36,7 +36,11 @@ CI job `homebrew-tap-e2e` (`ci.yml`) runs the README-documented brew flows again
 
 `test/dats/homebrew-public.dats` executes the public flow. It asserts that the served `/llms.txt` documents the same blocks. `homebrew-private.dats` executes the private flow and checks the authenticated tap. `homebrew-anon-leak.dats` clones the anonymous tap and probes the unauthorized formula paths.
 
-What the job INSTALLS is the real thing. The public `go-toolchain` project is seeded from the live registry's own artifact, at `dl.pazer.build/go-toolchain?branch=v1&os=&arch=`. That download is public and needs no token. It comes from the same registry the `build` job's go-toolchain action already depends on. The job therefore asserts the actual user-facing claim: `brew install pazer/build/go-toolchain` yields a runnable binary. It runs `go-toolchain version`, which exits 0 even when its update check cannot reach GitHub.
+What the job INSTALLS is the real thing. The public `go-toolchain` project is seeded from the live registry's own artifact, at `dl.pazer.build/go-toolchain?branch=v1&os=&arch=`. The registry serves only the newest builds a branch still holds. When it lists no `v1` release for that pair the job takes the project's newest release at the same endpoint without a branch. That download is public and needs no token. The tap serves a project's formula only after the digest of the artifact it serves lands.
+
+The newest release is far larger than the fixtures, so the job waits on the tap's file server for `Formula/go-toolchain.rb` before a suite taps. It comes from the same registry the `build` job's go-toolchain action already depends on.
+
+The job therefore asserts the actual user-facing claim: `brew install pazer/build/go-toolchain` yields a runnable binary. It runs `go-toolchain version`, which exits 0 even when its update check cannot reach GitHub.
 
 The fixture's FILE TYPE is the whole point. Homebrew's Cleaner decides an installed file's mode from it. The previous `#!/bin/sh` stand-in was classified executable whatever happened. No formula regression was therefore able to turn the job red. That is how a `0444`, unrunnable `brew install go-toolchain` shipped while CI stayed green.
 
