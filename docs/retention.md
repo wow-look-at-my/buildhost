@@ -20,11 +20,11 @@ NOTE: there is no standalone repackage-cache eviction. A non-OCI format is regen
 
 ## Deleted branches
 
-The Retention page has a **Deleted branches** card. It runs a separate pass in `internal/retention/deletedbranches.go`, in multiple steps. Only the GitHub check runs in the background, and it never deletes.
+The Retention page has a **Deleted branches** card. It runs a separate pass in `internal/retention/deletedbranches.go`, in multiple steps. The GitHub check and the delete each run in the background, and the check never deletes.
 
 - `POST /api/retention/deleted-branches/jobs` starts the check (`WatchPlanDeletedBranches`) as a background job. The check asks GitHub about every branch, which takes longer than the admin server's 30-second write timeout. The request returns at once. Only one check runs at a time. A second start gets 409.
 - `GET /api/retention/deleted-branches/jobs/current?since=N` returns the latest check: its state, the branch total, the GitHub request it waits on, and the branch answers from index `N` on. The dashboard polls it each second, adds each answer as it arrives, and shows the full report when the state is `done`. A check outlives the page, so the page shows it again when it opens. The card's "Copy check (JSON)" and "Download check (JSON)" buttons export this endpoint's answer with `since=0`. The export is the whole check as the server holds it.
-- `POST /api/retention/deleted-branches/delete` with `{"job_id": N}` deletes, in that request, the builds that finished check `N` listed (`DeleteBranchReleases`). It asks GitHub nothing and has the same in-flight guard. It acts only on the latest check, once per check, and skips a listed release that is already gone.
+- `POST /api/retention/deleted-branches/delete` with `{"job_id": N}` starts the delete of the builds that finished check `N` listed (`DeleteBranchReleases`) and answers 202 at once. The delete runs in the background for the same reason the check does. The job reports it under `delete`: its state, the build count, and the report when the state is `done`. A check cannot start while a delete runs. The delete asks GitHub nothing and has the same in-flight guard. It acts only on the latest check, once per check, and skips a listed release that is already gone.
 
 The check lists every release older than the recency guard on a branch other than its project's default, for projects with a `github_repo`. It then reads each repository and its full branch list from GitHub through the mirror (`auth.RepoView.Branches`).
 

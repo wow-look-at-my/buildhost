@@ -800,7 +800,12 @@ copy-btn {
 	line-height: 1.4;
 }
 
-.btn:hover {
+.btn:disabled {
+	cursor: default;
+	opacity: 0.5;
+}
+
+.btn:hover:not(:disabled) {
 	background: var(--hover-bg);
 	border-color: var(--text-muted);
 }
@@ -811,7 +816,7 @@ copy-btn {
 	border-color: var(--blue);
 }
 
-.btn-primary:hover {
+.btn-primary:hover:not(:disabled) {
 	background: var(--blue-hover);
 	border-color: var(--blue-hover);
 }
@@ -822,7 +827,7 @@ copy-btn {
 	border-color: var(--red);
 }
 
-.btn-danger:hover {
+.btn-danger:hover:not(:disabled) {
 	background: var(--red);
 	color: #fff;
 }
