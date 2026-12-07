@@ -330,7 +330,7 @@ export interface DeletedBranchesReport extends RetentionPreview {
 
 // The GitHub check of the deleted-branch pass, run as a background job
 // (POST /api/retention/deleted-branches/jobs, GET .../jobs/current?since=N).
-// It never deletes: POST /api/retention/deleted-branches/delete does, in its own request.
+// It never deletes: POST /api/retention/deleted-branches/delete starts the delete, which also runs in the background.
 export interface DeletedBranchJob {
     id: number;
     state: "running" | "done" | "failed";
@@ -349,6 +349,15 @@ export interface DeletedBranchJob {
     next: number;
     error: string;
     report?: DeletedBranchesReport;
+    // The delete of the builds this check listed, absent until one starts. It runs after its request returns.
+    delete?: {
+        state: "running" | "done" | "failed";
+        builds: number;
+        started_at: string;
+        finished_at: string;
+        error: string;
+        report?: DeletedBranchesReport;
+    };
 }
 
 export interface RetentionData {

@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -26,6 +27,46 @@ func answers(t *testing.T, body string, statuses ...int) (*httptest.Server, *ato
 	}))
 	t.Cleanup(s.Close)
 	return s, &n
+}
+
+// No test may ask the real mirror. A test that needs a mirror points mirrorURL at its own server.
+func TestMain(m *testing.M) {
+	mirrorURL = ""
+	os.Exit(m.Run())
+}
+
+// The mirror answers when Docker Hub stays over its rate limit, and it never gets the Docker Hub token.
+func TestGetAsksTheMirrorWhenDockerHubRefuses(t *testing.T) {
+	t.Serial()
+	fastRetries(t)
+	var hubAsked, mirrorAsked atomic.Int32
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hubAsked.Add(1)
+		assert.Equal(t, "Bearer t", r.Header.Get("Authorization"))
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	t.Cleanup(hub.Close)
+	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mirrorAsked.Add(1)
+		assert.Empty(t, r.Header.Get("Authorization"), "the Docker Hub token stays with Docker Hub")
+		assert.Equal(t, "/v2/x", r.URL.Path)
+		assert.Equal(t, "a/b", r.Header.Get("Accept"))
+		io.WriteString(w, "layer")
+	}))
+	t.Cleanup(mirror.Close)
+	oldURL := registryURL
+	registryURL, mirrorURL = hub.URL, mirror.URL
+	t.Cleanup(func() { registryURL, mirrorURL = oldURL, "" })
+
+	ctx, cancel := context.WithTimeout(context.Background(), fetchDeadline)
+	defer cancel()
+	body, err := get(ctx, "t", "/v2/x", "a/b")
+	require.NoError(t, err)
+	defer body.Close()
+	got, _ := io.ReadAll(body)
+	assert.Equal(t, "layer", string(got))
+	assert.EqualValues(t, 1, hubAsked.Load(), "one refusal from Docker Hub")
+	assert.EqualValues(t, 1, mirrorAsked.Load(), "the mirror answers in the same round, with no wait")
 }
 
 func fastRetries(t *testing.T) {

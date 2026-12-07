@@ -1340,7 +1340,7 @@ const renderRetention = function (d: RetentionData): void {
     html += '<div id="deleted-branches" style="margin-top:16px"></div>';
     html += '<div id="deleted-branches-actions" class="row-actions" style="margin-top:16px">';
     html += '<button id="deleted-branches-check" class="btn" onclick="App.checkDeletedBranches()">Check branches on GitHub</button> ';
-    html += '<button id="deleted-branches-delete" class="btn btn-danger" disabled title="Check the branches first" onclick="App.runDeletedBranches()">Delete builds the check found</button> ';
+    html += '<button id="deleted-branches-delete" class="btn btn-danger" disabled title="Check the branches first" onclick="App.runDeletedBranches()">Delete builds</button> ';
     html += '<button class="btn" title="' + h(BRANCH_CHECK_HINT) + '" onclick="App.copyBranchCheck(this)">Copy check (JSON)</button> ';
     html += '<button class="btn" title="' + h(BRANCH_CHECK_HINT) + '" onclick="App.downloadBranchCheck(this)">Download check (JSON)</button>';
     html += "</div></div>";
@@ -1561,8 +1561,30 @@ const showBranchJob = function (job: DeletedBranchJob): void {
         return;
     }
     mine.deletable = job.deleted || !job.report ? 0 : job.report.release_count || 0;
+    var del = job.delete;
+    if (del && del.state === "running") {
+        branchJobButtons(true);
+        var busy = document.getElementById("deleted-branches");
+        if (busy) busy.innerHTML = "<p><strong>Deleting " + h(del.builds) + " build(s)</strong>. The delete runs on the server, and it goes on if this page closes.</p>" +
+            '<progress style="width:100%"></progress>';
+        mine.timer = window.setTimeout(function () { pollBranchJob(mine, job.next); }, BRANCH_JOB_POLL_MS);
+        return;
+    }
     branchJobButtons(false);
+    if (del && del.state === "done" && del.report) {
+        renderDeletedBranches(del.report);
+        var done = document.getElementById("deleted-branches");
+        if (done) done.insertAdjacentHTML("afterbegin", '<p class="muted">Deleted ' + h(del.finished_at ? new Date(del.finished_at).toLocaleString() : "") +
+            ". Check again before another delete.</p>");
+        return;
+    }
     if (job.report) renderDeletedBranches(job.report);
+    if (del && del.state === "failed") {
+        var failed = document.getElementById("deleted-branches");
+        if (failed) failed.insertAdjacentHTML("afterbegin", '<p class="error">The delete failed: ' + h(del.error) +
+            ". Some builds can be gone already. Check the branches again.</p>");
+        return;
+    }
     var out = document.getElementById("deleted-branches");
     if (out) {
         var when = job.finished_at ? new Date(job.finished_at).toLocaleString() : "";
@@ -1628,8 +1650,8 @@ const checkDeletedBranches = function (): void {
     });
 };
 
-// runDeletedBranches deletes, in one request, the builds the finished check
-// listed. It sends no GitHub request.
+// runDeletedBranches starts the delete of the builds the finished check listed,
+// then follows it by polling. The delete sends no GitHub request.
 const runDeletedBranches = function (): void {
     if (demo) { alert("Could not delete (preview/demo mode has no backend)."); return; }
     var job = branchJob;
@@ -1643,13 +1665,11 @@ const runDeletedBranches = function (): void {
     }).then(function (res) {
         if (!res.ok) return res.text().then(function (t) { throw new Error(t || "HTTP " + res.status); });
         return res.json();
-    }).then(function (rep: DeletedBranchesReport) {
-        job!.deletable = 0;
-        renderDeletedBranches(rep);
+    }).then(function (started: DeletedBranchJob) {
+        showBranchJob(started);
     }).catch(function (e: Error) {
-        alert("Error: " + (e && e.message ? e.message : "request failed"));
-    }).then(function () {
         branchJobButtons(false);
+        alert("Error: " + (e && e.message ? e.message : "request failed"));
     });
 };
 
