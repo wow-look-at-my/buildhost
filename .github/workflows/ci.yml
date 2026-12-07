@@ -697,6 +697,21 @@ jobs:
               > "${{ runner.temp }}/buildhost-release-hostile.toml"
             ./buildhost publish --manifest "${{ runner.temp }}/buildhost-release-hostile.toml"
           done
+      # The tap serves a project's formula only once the digest of the artifact it serves has landed, and one tap refresh waits about five seconds for that digest. The seeded go-toolchain artifact is far larger than the fixtures, so its digest outlives a refresh: poll the tap's file server until the formula is there, and fail here rather than hand the suites a tap with no go-toolchain formula.
+      - name: Wait for the tap to serve the seeded go-toolchain formula
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="http://git.localhost:18080/brew/tap.git/Formula/go-toolchain.rb"
+          for attempt in $(seq 1 60); do
+            if curl -fsS "$url" > /dev/null; then
+              echo "the tap serves go-toolchain.rb after attempt $attempt"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "::error::$url was never served, so the brew suites would find no go-toolchain formula"
+          exit 1
       # Each suite runs the documented flow in its own setup and then asserts
       - env:
           BREW_HOST: brew.localhost:18080
