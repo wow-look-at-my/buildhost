@@ -122,17 +122,15 @@ tests:
 
 	# The user-facing claim is that the installed thing RUNS. On Linux this is
 	# also where an APE assimilates itself, which is what makes the write bit
-	# load-bearing. `version` exits 0 even when its update check cannot reach
-	# GitHub, so this is not a network-flaky assertion.
+	# load-bearing. The fixture binary is dats, and its `version` needs no network.
 	- desc: the publicly installed binary executes
 	  cmd: go-toolchain version
 	  outputs:
 		stdout:
-			- "Version:"
+			- "dats v"
 
-	# The same guarantees against the APE-SHAPED fixture, so the invariant
-	# holds on macOS too (where go-toolchain's own artifact is a Mach-O brew
-	# recognizes) and for anyone shipping a Cosmopolitan binary.
+	# The same guarantees against the APE-SHAPED fixture, for anyone shipping a
+	# Cosmopolitan binary.
 	- desc: a project with several releases installs its latest release
 	  cmd: versioned-fixture
 	  outputs:
