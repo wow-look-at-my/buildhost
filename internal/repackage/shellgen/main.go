@@ -37,6 +37,8 @@ const (
 var (
 	registryURL = "https://registry-1.docker.io"
 	tokenURL    = "https://auth.docker.io/token?service=registry.docker.io&scope=repository:library/busybox:pull"
+	// mirrorURL is Google's public mirror of Docker Hub.
+	mirrorURL = "https://mirror.gcr.io"
 )
 
 // A rate limit or a server error clears by itself.
@@ -167,31 +169,43 @@ func gaveUp(ctx context.Context, what string, status int, err error) error {
 	return fmt.Errorf("%s: %w", what, err)
 }
 
+// get asks Docker Hub, and asks the mirror when Docker Hub answers with a status
+// that clears by itself. The mirror never gets the Docker Hub token.
 func get(ctx context.Context, token, p, accept string) (io.ReadCloser, error) {
+	sources := []struct{ base, token string }{{registryURL, token}}
+	if mirrorURL != "" {
+		sources = append(sources, struct{ base, token string }{mirrorURL, ""})
+	}
 	last := 0
 	for {
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, registryURL+p, nil)
-		if err != nil {
-			return nil, err
+		var wait time.Duration
+		for _, src := range sources {
+			req, err := http.NewRequestWithContext(ctx, http.MethodGet, src.base+p, nil)
+			if err != nil {
+				return nil, err
+			}
+			if src.token != "" {
+				req.Header.Set("Authorization", "Bearer "+src.token)
+			}
+			if accept != "" {
+				req.Header.Set("Accept", accept)
+			}
+			resp, err := client().Do(req)
+			if err != nil {
+				return nil, gaveUp(ctx, "GET "+p, last, err)
+			}
+			if resp.StatusCode == http.StatusOK {
+				return resp.Body, nil
+			}
+			status := resp.StatusCode
+			wait = max(wait, retryWait(resp))
+			last = status
+			resp.Body.Close()
+			if !retryable(status) {
+				return nil, fmt.Errorf("GET %s%s: HTTP %d", src.base, p, status)
+			}
 		}
-		req.Header.Set("Authorization", "Bearer "+token)
-		if accept != "" {
-			req.Header.Set("Accept", accept)
-		}
-		resp, err := client().Do(req)
-		if err != nil {
-			return nil, gaveUp(ctx, "GET "+p, last, err)
-		}
-		if resp.StatusCode == http.StatusOK {
-			return resp.Body, nil
-		}
-		status, wait := resp.StatusCode, retryWait(resp)
-		last = status
-		resp.Body.Close()
-		if !retryable(status) {
-			return nil, fmt.Errorf("GET %s: HTTP %d", p, status)
-		}
-		if err := pause(ctx, "GET "+p, status, wait); err != nil {
+		if err := pause(ctx, "GET "+p, last, wait); err != nil {
 			return nil, err
 		}
 	}
