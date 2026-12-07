@@ -1339,7 +1339,7 @@ const renderRetention = function (d: RetentionData): void {
     html += '<div id="deleted-branches" style="margin-top:16px"></div>';
     html += '<div id="deleted-branches-actions" class="row-actions" style="margin-top:16px">';
     html += '<button id="deleted-branches-check" class="btn" onclick="App.checkDeletedBranches()">Check branches on GitHub</button> ';
-    html += '<button id="deleted-branches-delete" class="btn btn-danger" disabled title="Check the branches first" onclick="App.runDeletedBranches()">Delete builds the check found</button> ';
+    html += '<button id="deleted-branches-delete" class="btn btn-danger" disabled title="Check the branches first" onclick="App.runDeletedBranches()">Delete builds</button> ';
     html += '<button class="btn" title="' + h(BRANCH_CHECK_HINT) + '" onclick="App.copyBranchCheck(this)">Copy check (JSON)</button> ';
     html += '<button class="btn" title="' + h(BRANCH_CHECK_HINT) + '" onclick="App.downloadBranchCheck(this)">Download check (JSON)</button>';
     html += "</div></div>";
