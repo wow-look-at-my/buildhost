@@ -1339,7 +1339,9 @@ const renderRetention = function (d: RetentionData): void {
     html += '<div id="deleted-branches" style="margin-top:16px"></div>';
     html += '<div id="deleted-branches-actions" class="row-actions" style="margin-top:16px">';
     html += '<button id="deleted-branches-check" class="btn" onclick="App.checkDeletedBranches()">Check branches on GitHub</button> ';
-    html += '<button id="deleted-branches-delete" class="btn btn-danger" disabled title="Check the branches first" onclick="App.runDeletedBranches()">Delete builds the check found</button>';
+    html += '<button id="deleted-branches-delete" class="btn btn-danger" disabled title="Check the branches first" onclick="App.runDeletedBranches()">Delete builds the check found</button> ';
+    html += '<button class="btn" title="' + h(BRANCH_CHECK_HINT) + '" onclick="App.copyBranchCheck(this)">Copy check (JSON)</button> ';
+    html += '<button class="btn" title="' + h(BRANCH_CHECK_HINT) + '" onclick="App.downloadBranchCheck(this)">Download check (JSON)</button>';
     html += "</div></div>";
 
     document.getElementById("content")!.innerHTML = html;
@@ -1375,6 +1377,8 @@ const wholeNumberInput = function (id: string): number | null {
     return parseInt(raw, 10);
 };
 
+const BRANCH_CHECK_HINT = "The latest GitHub branch check as the server holds it: its state and times, every branch with what GitHub answered, and the full report once the check ends. A check that still runs gives the answers so far.";
+
 const INVENTORY_HINT ="Every stored file with its size, timestamp, project, version, sha256, reference count, and the reason retention keeps it — plus totals grouped by that reason.";
 
 // The inventory is a debug dump of the server's own state. This never falls
@@ -1388,14 +1392,14 @@ const fetchInventory = function (): Promise<RetentionInventory> {
     });
 };
 
-// inventoryAction fetches the inventory, hands the pretty-printed JSON to run,
-// and reports the outcome on the button itself.
-const inventoryAction = function (btn: HTMLButtonElement, okLabel: string, run: (json: string, inv: RetentionInventory) => void): void {
+// jsonAction fetches a document, hands its pretty-printed JSON to run, and
+// reports the outcome on the button itself.
+const jsonAction = function <T>(btn: HTMLButtonElement, okLabel: string, load: () => Promise<T>, run: (json: string, doc: T) => unknown): void {
     var orig = btn.textContent;
     btn.disabled = true;
     btn.textContent = "Collecting...";
-    fetchInventory().then(function (inv) {
-        return Promise.resolve(run(JSON.stringify(inv, null, 2), inv));
+    load().then(function (doc) {
+        return Promise.resolve(run(JSON.stringify(doc, null, 2), doc));
     }).then(function () {
         btn.textContent = okLabel;
     }).catch(function (e: Error) {
@@ -1408,23 +1412,51 @@ const inventoryAction = function (btn: HTMLButtonElement, okLabel: string, run: 
     });
 };
 
+// saveJSON downloads json as a file. stamp is an RFC 3339 time for the name.
+const saveJSON = function (json: string, name: string, stamp: string): void {
+    var url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+    var a = document.createElement("a");
+    a.href = url;
+    a.download = name + "-" + (stamp || new Date().toISOString()).replace(/\.\d+/, "").replace(/:/g, "-") + ".json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+};
+
 const copyInventory = function (btn: HTMLButtonElement): void {
-    inventoryAction(btn, "Copied", function (json) {
-        navigator.clipboard.writeText(json);
+    jsonAction(btn, "Copied", fetchInventory, function (json) {
+        return navigator.clipboard.writeText(json);
     });
 };
 
 const downloadInventory = function (btn: HTMLButtonElement): void {
-    inventoryAction(btn, "Downloaded", function (json, inv) {
-        var stamp = (inv.generated_at || "").replace(/\.\d+/, "").replace(/:/g, "-");
-        var url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
-        var a = document.createElement("a");
-        a.href = url;
-        a.download = "buildhost-retention-inventory-" + stamp + ".json";
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
+    jsonAction(btn, "Downloaded", fetchInventory, function (json, inv: RetentionInventory) {
+        saveJSON(json, "buildhost-retention-inventory", inv.generated_at);
+    });
+};
+
+// fetchBranchCheck reads the latest deleted-branch check as the server holds
+// it: every branch answer, and the full report once the check ends. It never
+// falls back to the demo fixture on a failed request.
+const fetchBranchCheck = function (): Promise<DeletedBranchJob> {
+    if (demo) return Promise.reject(new Error("demo mode has no check"));
+    return fetch("/api/retention/deleted-branches/jobs/current?since=0").then(function (r) {
+        if (r.status === 404) throw new Error("no check has run yet");
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+    });
+};
+
+const copyBranchCheck = function (btn: HTMLButtonElement): void {
+    jsonAction(btn, "Copied", fetchBranchCheck, function (json) {
+        return navigator.clipboard.writeText(json);
+    });
+};
+
+const downloadBranchCheck = function (btn: HTMLButtonElement): void {
+    jsonAction(btn, "Downloaded", fetchBranchCheck, function (json, job: DeletedBranchJob) {
+        saveJSON(json, "buildhost-deleted-branch-check", job.finished_at || job.started_at);
     });
 };
 
@@ -2937,4 +2969,4 @@ window.addEventListener("unhandledrejection", function (ev) {
 });
 
 // Exported == reachable as App.x from the inline onclick handlers above.
-export { applyMerge, checkDeletedBranches, copyInventory, copyTempLink, copyText, deleteToken, downloadArtifact, downloadBackup, downloadInventory, editToken, pages, previewMerge, recheckGoproxy, reloadTokens, runDeletedBranches, runRetention, saveToken, setVersioning, setVisibility };
+export { applyMerge, checkDeletedBranches, copyBranchCheck, copyInventory, downloadBranchCheck, copyTempLink, copyText, deleteToken, downloadArtifact, downloadBackup, downloadInventory, editToken, pages, previewMerge, recheckGoproxy, reloadTokens, runDeletedBranches, runRetention, saveToken, setVersioning, setVisibility };
