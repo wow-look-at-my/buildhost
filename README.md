@@ -448,7 +448,8 @@ Environment variables:
 | `BUILDHOST_MAX_DIRECT_UPLOAD_SIZE` | `95M` | Advertised safe single-request size (`/api/v1/server-info`); keep it under any proxy body cap in front of the server (Cloudflare's edge caps at 100 MB) |
 | `BUILDHOST_UPLOAD_SESSION_TTL` | `24h` | How long an idle chunked upload session lives before its spool is swept |
 | `BUILDHOST_RETENTION_INTERVAL` | (off) | Background GC sweep cadence (e.g. `1h`); empty/`0` disables the sweeper |
-| `BUILDHOST_RETENTION_KEEP_N` | `10` | Initial published releases kept per `(project, git branch)` -- seeds the dashboard policy on first start, then managed in the UI |
+| `BUILDHOST_RETENTION_KEEP_N` | `10` | Initial published releases kept on a project's default branch -- seeds the dashboard policy on first start, then managed in the UI |
+| `BUILDHOST_RETENTION_BRANCH_KEEP_N` | `1` | Initial published releases kept on every other branch -- seeds the dashboard policy on first start, then managed in the UI |
 | `BUILDHOST_RETENTION_RECENCY_GUARD` | `24h` | Initial recency guard (never evict releases newer than this) -- seeds the dashboard policy, then managed in the UI |
 | `BUILDHOST_RETENTION_DELETED_BRANCH_DAYS` | `30` | Switch of the dashboard's deleted-branch pass, which removes the builds of a branch its repo no longer lists; `0` turns the pass off, any other value turns it on -- seeds the dashboard policy on first start, then managed in the UI |
 | `BUILDHOST_RETENTION_ENFORCE` | `false` | Whether the background sweeper actually deletes; default is report-only. Manual runs from the dashboard/CLI delete when you confirm regardless |
@@ -466,9 +467,9 @@ When GitHub sends a branch deletion (`delete` event with `ref_type: "branch"`), 
 
 ## Retention / garbage collection
 
-buildhost can reclaim storage by evicting old releases. Eviction keeps the latest `BUILDHOST_RETENTION_KEEP_N` published releases on each `(project, git branch)`. It sweeps abandoned (never-published) uploads, then deletes any content-addressed blob that nothing references. **Pins that are never evicted:** each branch's latest published release, any release a `docker`/OCI tag points at, and pushed-docker builds. Anything newer than `BUILDHOST_RETENTION_RECENCY_GUARD` is pinned too.
+buildhost can reclaim storage by evicting old releases. Eviction keeps the latest `BUILDHOST_RETENTION_KEEP_N` published releases on a project's default branch and the latest `branch_keep_n` on every other branch. It sweeps abandoned (never-published) uploads, then deletes any content-addressed blob that nothing references. **Pins that are never evicted:** each branch's latest published release, any release a `docker`/OCI tag points at, and pushed-docker builds. Anything newer than `BUILDHOST_RETENTION_RECENCY_GUARD` is pinned too.
 
-It is **report-only by default**. Nothing is deleted automatically. Manage it from the **admin dashboard's Retention page**. There you edit the policy, which is the keep-N value and the recency guard. You also see a live preview of exactly which releases an eviction removes, and how much storage that frees. You can also click to run garbage collection on demand, behind a confirmation.
+It is **report-only by default**. Nothing is deleted automatically. Manage it from the **admin dashboard's Retention page**. There you edit the policy, which is the keep-N value, the branch keep-N value and the recency guard. You also see a live preview of exactly which releases an eviction removes, and how much storage that frees. You can also click to run garbage collection on demand, behind a confirmation.
 
 The policy is stored in the database. The `BUILDHOST_RETENTION_KEEP_N` and `_RECENCY_GUARD` env vars only seed its initial values.
 

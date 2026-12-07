@@ -2,15 +2,15 @@
 
 `internal/retention/`. Extracted verbatim from CLAUDE.md. Paragraph breaks go at the existing topic boundaries. No wording changed. See also `docs/eviction-policies.md`, on why there is no repackage-cache eviction, and `docs/artifact-storage-records.md`, on how eviction retracts what it published.
 
-Eviction policy and reference-counted garbage collection. Keeps the latest `BUILDHOST_RETENTION_KEEP_N` published releases per `(project, git_branch)` and sweeps abandoned (unpublished) uploads, then deletes content-addressed blobs no longer referenced by anything (the global `db.IsBlobReferenced`, generalizing `BlobBelongsToProject`).
+Eviction policy and reference-counted garbage collection. Keeps the latest `BUILDHOST_RETENTION_KEEP_N` published releases on a project's default branch, the latest `branch_keep_n` on every other branch (the dashboard policy value. `BUILDHOST_RETENTION_BRANCH_KEEP_N` seeds it), and sweeps abandoned (unpublished) uploads, then deletes content-addressed blobs no longer referenced by anything (the global `db.IsBlobReferenced`, generalizing `BlobBelongsToProject`).
 
 The whole eviction runs in one `db.EvictReleases` transaction. It is **rolled back for a dry-run and committed for an enforce**. Report-only and enforce therefore produce same exact results. A blob shared by several evicted releases is freed once. This is the single source of truth for the background sweeper (`cmd/buildhost/serve.go`), the `buildhost gc` CLI, and the **admin dashboard Retention page**.
 
-The policy, keep-N and the recency guard, is **DB-backed and UI-editable**. It is stored in the single-row `retention_settings` table. `SeedRetentionSettings` seeds it from the `BUILDHOST_RETENTION_*` env defaults on first start, with an INSERT OR IGNORE. The dashboard manages it after that. The sweeper and the CLI read it live on each run through `db.GetRetentionSettings` and `retention.ConfigFromSettings`.
+The policy, keep-N, branch keep-N and the recency guard, is **DB-backed and UI-editable**. It is stored in the single-row `retention_settings` table. `SeedRetentionSettings` seeds it from the `BUILDHOST_RETENTION_*` env defaults on first start, with an INSERT OR IGNORE. The dashboard manages it after that. The sweeper and the CLI read it live on each run through `db.GetRetentionSettings` and `retention.ConfigFromSettings`.
 
 The admin endpoints are. They expose the policy, a dry-run preview (`Plan`) and an on-demand enforce. An ENFORCING on-demand run 409s while writes are in flight. It uses the same `admin.InflightWrites` guard the background sweeper uses. As a result, it cannot free a blob a mid-flight hash-reference upload just validated. A report-only run is always allowed.
 
-`keep_n=0` still keeps each branch tip, because the keep-N query floors at `max(keep_n, 1)`.
+`keep_n=0` and `branch_keep_n=0` still keep each branch tip, because the keep-N query floors both at `max(..., 1)`.
 
 **Report-only by default.** The background sweeper deletes only when `BUILDHOST_RETENTION_ENFORCE=true`. A manual dashboard or CLI run deletes when the operator confirms it with `--enforce` or the run button. Things are pinned and never evicted: each branch's latest published release, an oci-tagged release, a `kind=docker` release. This is anything newer than the recency guard. The shared `DeleteBlobIfUnreferenced` helper also fixes the sites delete and re-upload paths.
 

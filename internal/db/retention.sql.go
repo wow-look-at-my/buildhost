@@ -81,11 +81,12 @@ func (q *Queries) DeleteReleaseRow(ctx context.Context, id int64) error {
 }
 
 const getRetentionSettings = `-- name: GetRetentionSettings :one
-SELECT keep_n, recency_hours, deleted_branch_days FROM retention_settings WHERE id = 1
+SELECT keep_n, branch_keep_n, recency_hours, deleted_branch_days FROM retention_settings WHERE id = 1
 `
 
 type GetRetentionSettingsRow struct {
 	KeepN             int64 `json:"keep_n"`
+	BranchKeepN       int64 `json:"branch_keep_n"`
 	RecencyHours      int64 `json:"recency_hours"`
 	DeletedBranchDays int64 `json:"deleted_branch_days"`
 }
@@ -93,7 +94,12 @@ type GetRetentionSettingsRow struct {
 func (q *Queries) GetRetentionSettings(ctx context.Context) (GetRetentionSettingsRow, error) {
 	row := q.db.QueryRowContext(ctx, getRetentionSettings)
 	var i GetRetentionSettingsRow
-	err := row.Scan(&i.KeepN, &i.RecencyHours, &i.DeletedBranchDays)
+	err := row.Scan(
+		&i.KeepN,
+		&i.BranchKeepN,
+		&i.RecencyHours,
+		&i.DeletedBranchDays,
+	)
 	return i, err
 }
 
@@ -340,19 +346,22 @@ WHERE r.published = 1
   AND r.created_at < datetime(?1)
   AND r.id NOT IN (SELECT release_id FROM oci_tags)
   AND r.id NOT IN (SELECT release_id FROM artifacts WHERE kind = 'docker')
-  AND (
-      SELECT COUNT(*) FROM releases r2
-      WHERE r2.project_id = r.project_id
-        AND r2.git_branch = r.git_branch
-        AND r2.published = 1
-        AND r2.version_num > r.version_num
-  ) >= max(?2, 1)
+  AND CASE WHEN r.git_branch = p.default_branch THEN
+      (SELECT COUNT(*) FROM releases r2
+        WHERE r2.project_id = r.project_id AND r2.git_branch = r.git_branch
+          AND r2.published = 1 AND r2.version_num > r.version_num) >= max(?2, 1)
+  ELSE
+      (SELECT COUNT(*) FROM releases r2
+        WHERE r2.project_id = r.project_id AND r2.git_branch = r.git_branch
+          AND r2.published = 1 AND r2.version_num > r.version_num) >= max(?3, 1)
+  END
 ORDER BY r.project_id, r.git_branch, r.version_num DESC
 `
 
 type ListEvictableReleasesParams struct {
 	RecencyCutoff interface{} `json:"recency_cutoff"`
 	KeepN         interface{} `json:"keep_n"`
+	BranchKeepN   interface{} `json:"branch_keep_n"`
 }
 
 type ListEvictableReleasesRow struct {
@@ -365,16 +374,17 @@ type ListEvictableReleasesRow struct {
 }
 
 // Published releases past keep-N on each (project, git_branch). A release is
-// evictable when at least max(keep_n, 1) NEWER published releases exist on the
-// same branch. The max(..., 1) floor means the per-branch tip (zero newer) is
-// ALWAYS kept, even if keep_n is set to 0 -- so eviction can never remove a
-// branch's latest published build (which /dl/.../branch/... resolves). Also
-// excludes anything newer than the recency cutoff, tagged releases, and
-// pushed-docker releases (their blobs live in project-scoped oci_blob_links, not
-// release-cascade-able). Correlated-subquery form (sqlc's SQLite analyzer does
-// not support window-fn aliases in WHERE).
+// evictable when at least keep NEWER published releases exist on the same
+// branch: max(keep_n, 1) on the project's default branch, max(branch_keep_n, 1)
+// on every other branch. The max(..., 1) floor means the per-branch tip (zero
+// newer) is ALWAYS kept, even when its keep count is set to 0 -- so eviction can
+// never remove a branch's latest published build (which /dl/.../branch/...
+// resolves). Also excludes anything newer than the recency cutoff, tagged
+// releases, and pushed-docker releases (their blobs live in project-scoped
+// oci_blob_links, not release-cascade-able). Correlated-subquery form (sqlc's
+// SQLite analyzer does not support window-fn aliases in WHERE).
 func (q *Queries) ListEvictableReleases(ctx context.Context, arg ListEvictableReleasesParams) ([]ListEvictableReleasesRow, error) {
-	rows, err := q.db.QueryContext(ctx, listEvictableReleases, arg.RecencyCutoff, arg.KeepN)
+	rows, err := q.db.QueryContext(ctx, listEvictableReleases, arg.RecencyCutoff, arg.KeepN, arg.BranchKeepN)
 	if err != nil {
 		return nil, err
 	}
@@ -733,6 +743,7 @@ func (q *Queries) ListReleaseBlobKeys(ctx context.Context, releaseID int64) ([]L
 const listReleaseRetentionFacts = `-- name: ListReleaseRetentionFacts :many
 SELECT r.id, r.project_id, p.name AS project_name, r.version, r.version_num,
        r.git_branch, r.published, r.draft, r.created_at,
+       CAST(r.git_branch = p.default_branch AS INTEGER) AS on_default_branch,
        (SELECT COUNT(*) FROM releases r2
          WHERE r2.project_id = r.project_id
            AND r2.git_branch = r.git_branch
@@ -755,13 +766,15 @@ type ListReleaseRetentionFactsRow struct {
 	Published              bool      `json:"published"`
 	Draft                  bool      `json:"draft"`
 	CreatedAt              time.Time `json:"created_at"`
+	OnDefaultBranch        int64     `json:"on_default_branch"`
 	NewerPublishedOnBranch int64     `json:"newer_published_on_branch"`
 	OciTagCount            int64     `json:"oci_tag_count"`
 	DockerArtifactCount    int64     `json:"docker_artifact_count"`
 }
 
 // One row per release with the facts the keep-N and abandoned queries decide on:
-// how many newer published releases share its branch, whether an OCI tag or a
+// how many newer published releases share its branch, whether that branch is the
+// project default branch (the two keep counts differ), whether an OCI tag or a
 // docker artifact pins it, and its published/draft state. The inventory turns
 // these into a per-file hold reason, so an operator can see WHY a release is
 // kept instead of only that it is.
@@ -784,6 +797,7 @@ func (q *Queries) ListReleaseRetentionFacts(ctx context.Context) ([]ListReleaseR
 			&i.Published,
 			&i.Draft,
 			&i.CreatedAt,
+			&i.OnDefaultBranch,
 			&i.NewerPublishedOnBranch,
 			&i.OciTagCount,
 			&i.DockerArtifactCount,
@@ -814,34 +828,43 @@ func (q *Queries) RetireReleaseVersion(ctx context.Context, id int64) error {
 }
 
 const seedRetentionSettings = `-- name: SeedRetentionSettings :exec
-INSERT OR IGNORE INTO retention_settings (id, keep_n, recency_hours, deleted_branch_days) VALUES (1, ?, ?, ?)
+INSERT OR IGNORE INTO retention_settings (id, keep_n, branch_keep_n, recency_hours, deleted_branch_days) VALUES (1, ?, ?, ?, ?)
 `
 
 type SeedRetentionSettingsParams struct {
 	KeepN             int64 `json:"keep_n"`
+	BranchKeepN       int64 `json:"branch_keep_n"`
 	RecencyHours      int64 `json:"recency_hours"`
 	DeletedBranchDays int64 `json:"deleted_branch_days"`
 }
 
 func (q *Queries) SeedRetentionSettings(ctx context.Context, arg SeedRetentionSettingsParams) error {
-	_, err := q.db.ExecContext(ctx, seedRetentionSettings, arg.KeepN, arg.RecencyHours, arg.DeletedBranchDays)
+	_, err := q.db.ExecContext(ctx, seedRetentionSettings,
+		arg.KeepN,
+		arg.BranchKeepN,
+		arg.RecencyHours,
+		arg.DeletedBranchDays,
+	)
 	return err
 }
 
 const sumReclaimableBytes = `-- name: SumReclaimableBytes :one
 WITH evictable AS (
     SELECT r.id FROM releases r
+    JOIN projects p ON p.id = r.project_id
     WHERE r.published = 1
       AND r.created_at < datetime(?1)
       AND r.id NOT IN (SELECT release_id FROM oci_tags)
       AND r.id NOT IN (SELECT release_id FROM artifacts WHERE kind = 'docker')
-      AND (
-          SELECT COUNT(*) FROM releases r2
-          WHERE r2.project_id = r.project_id
-            AND r2.git_branch = r.git_branch
-            AND r2.published = 1
-            AND r2.version_num > r.version_num
-      ) >= max(?2, 1)
+      AND CASE WHEN r.git_branch = p.default_branch THEN
+          (SELECT COUNT(*) FROM releases r2
+            WHERE r2.project_id = r.project_id AND r2.git_branch = r.git_branch
+              AND r2.published = 1 AND r2.version_num > r.version_num) >= max(?2, 1)
+      ELSE
+          (SELECT COUNT(*) FROM releases r2
+            WHERE r2.project_id = r.project_id AND r2.git_branch = r.git_branch
+              AND r2.published = 1 AND r2.version_num > r.version_num) >= max(?3, 1)
+      END
 )
 SELECT CAST(
     COALESCE((SELECT SUM(a.size + a.stripped_size + a.debug_size)
@@ -855,6 +878,7 @@ AS INTEGER) AS reclaimable_bytes
 type SumReclaimableBytesParams struct {
 	RecencyCutoff interface{} `json:"recency_cutoff"`
 	KeepN         interface{} `json:"keep_n"`
+	BranchKeepN   interface{} `json:"branch_keep_n"`
 }
 
 // UPPER BOUND on bytes keep-N would free: the logical sizes of evictable releases'
@@ -862,17 +886,18 @@ type SumReclaimableBytesParams struct {
 // blobs still shared with surviving releases, so it overestimates; the gc CLI and
 // sweeper report the exact post-refcount figure.
 func (q *Queries) SumReclaimableBytes(ctx context.Context, arg SumReclaimableBytesParams) (int64, error) {
-	row := q.db.QueryRowContext(ctx, sumReclaimableBytes, arg.RecencyCutoff, arg.KeepN)
+	row := q.db.QueryRowContext(ctx, sumReclaimableBytes, arg.RecencyCutoff, arg.KeepN, arg.BranchKeepN)
 	var reclaimable_bytes int64
 	err := row.Scan(&reclaimable_bytes)
 	return reclaimable_bytes, err
 }
 
 const updateRetentionSettings = `-- name: UpdateRetentionSettings :exec
-INSERT INTO retention_settings (id, keep_n, recency_hours, deleted_branch_days, updated_at)
-VALUES (1, ?, ?, ?, datetime('now'))
+INSERT INTO retention_settings (id, keep_n, branch_keep_n, recency_hours, deleted_branch_days, updated_at)
+VALUES (1, ?, ?, ?, ?, datetime('now'))
 ON CONFLICT(id) DO UPDATE SET
     keep_n = excluded.keep_n,
+    branch_keep_n = excluded.branch_keep_n,
     recency_hours = excluded.recency_hours,
     deleted_branch_days = excluded.deleted_branch_days,
     updated_at = datetime('now')
@@ -880,11 +905,17 @@ ON CONFLICT(id) DO UPDATE SET
 
 type UpdateRetentionSettingsParams struct {
 	KeepN             int64 `json:"keep_n"`
+	BranchKeepN       int64 `json:"branch_keep_n"`
 	RecencyHours      int64 `json:"recency_hours"`
 	DeletedBranchDays int64 `json:"deleted_branch_days"`
 }
 
 func (q *Queries) UpdateRetentionSettings(ctx context.Context, arg UpdateRetentionSettingsParams) error {
-	_, err := q.db.ExecContext(ctx, updateRetentionSettings, arg.KeepN, arg.RecencyHours, arg.DeletedBranchDays)
+	_, err := q.db.ExecContext(ctx, updateRetentionSettings,
+		arg.KeepN,
+		arg.BranchKeepN,
+		arg.RecencyHours,
+		arg.DeletedBranchDays,
+	)
 	return err
 }

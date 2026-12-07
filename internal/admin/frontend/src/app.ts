@@ -1293,11 +1293,12 @@ const renderRetention = function (d: RetentionData): void {
     }
 
     var html = "<h1>Retention &amp; Garbage Collection</h1>";
-    html += '<div class="card"><p class="muted">Eviction keeps the newest <strong>keep-N</strong> published releases on each <code>(project, branch)</code> and sweeps abandoned uploads, then deletes any blob nothing else references. Each branch&#39;s latest published build, tagged images, pushed-docker builds, and anything inside the recency guard are <strong>never</strong> deleted. Nothing happens until you run it below (or enable the background sweeper on the <a href=\"#/settings\">Settings</a> page).</p><p>' + sweeper + "</p></div>";
+    html += '<div class="card"><p class="muted">Eviction keeps the newest <strong>keep-N</strong> published releases on each project&#39;s default branch and the newest <strong>branch keep-N</strong> on every other branch. Abandoned uploads are swept, then any blob nothing else references is deleted. Each branch&#39;s latest build, tagged images, pushed-docker builds, and anything inside the recency guard are <strong>never</strong> deleted. The builds of a branch GitHub no longer lists are deleted by the <strong>Deleted branches</strong> pass below. Nothing happens until you run it below (or enable the background sweeper on the <a href="#/settings">Settings</a> page).</p><p>' + sweeper + "</p></div>";
 
     html += '<div class="card"><h2>Policy</h2><form id="retention-form">';
     html += '<div style="display:flex;gap:24px;flex-wrap:wrap;align-items:flex-end">';
-    html += '<label>Keep per branch<br><input class="form-input form-input-sm" type="number" id="ret-keepn" min="0" max="100000" value="' + h(d.keep_n) + '"></label>';
+    html += '<label>Keep on default branch<br><input class="form-input form-input-sm" type="number" id="ret-keepn" min="0" max="100000" value="' + h(d.keep_n) + '"></label>';
+    html += '<label>Keep on other branches<br><input class="form-input form-input-sm" type="number" id="ret-branch-keepn" min="0" max="100000" value="' + h(d.branch_keep_n) + '"></label>';
     html += '<label>Recency guard (hours)<br><input class="form-input form-input-sm" type="number" id="ret-recency" min="0" max="87600" value="' + h(d.recency_hours) + '"></label>';
     html += '<label><input type="checkbox" id="ret-deleted-on"' + (d.deleted_branch_days > 0 ? " checked" : "") + "> Delete builds of deleted branches</label>";
     html += '<button class="btn btn-primary" type="submit">Save policy</button>';
@@ -1353,15 +1354,16 @@ const renderRetention = function (d: RetentionData): void {
             e.preventDefault();
             var keepN = wholeNumberInput("ret-keepn");
             var recency = wholeNumberInput("ret-recency");
+            var branchKeepN = wholeNumberInput("ret-branch-keepn");
             var deletedDays = (document.getElementById("ret-deleted-on") as HTMLInputElement).checked ? 1 : 0;
-            if (keepN === null || recency === null) {
+            if (keepN === null || recency === null || branchKeepN === null) {
                 alert("Each policy value must be a whole number. Nothing was saved.");
                 return;
             }
             fetch("/api/retention", {
                 method: "PUT",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ keep_n: keepN, recency_hours: recency, deleted_branch_days: deletedDays })
+                body: JSON.stringify({ keep_n: keepN, recency_hours: recency, branch_keep_n: branchKeepN, deleted_branch_days: deletedDays })
             }).then(function (res) {
                 if (!res.ok) return res.text().then(function (t) { alert("Error: " + t); });
                 return res.json().then(renderRetention);
@@ -2048,7 +2050,7 @@ const demoData: Record<string, unknown> = {
     },
     // The demo deliberately shows an UNHEALTHY proxy: the failure mode this
     // page exists for (a credential that cannot read private modules while
-    // public ones keep working) is the worth showing off in a preview.
+    // public ones keep working) is the case to show in a preview.
     "/goproxy": {
         enabled: true,
         state: {
@@ -2112,7 +2114,7 @@ const demoData: Record<string, unknown> = {
         ]
     },
     "/retention": {
-        keep_n: 10, recency_hours: 24, deleted_branch_days: 30, sweeper_enabled: false, sweeper_enforce: false,
+        keep_n: 10, recency_hours: 24, branch_keep_n: 1, deleted_branch_days: 30, sweeper_enabled: false, sweeper_enforce: false,
         preview: {
             enforced: false, release_count: 3, keep_n_count: 2, abandoned_count: 1,
             blobs: 4, blobs_retained: 1, reclaimable_bytes: 18874368,

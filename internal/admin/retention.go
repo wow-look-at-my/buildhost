@@ -39,6 +39,7 @@ func (s *Server) apiUpdateRetention(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	var body struct {
 		KeepN             *int `json:"keep_n"`
+		BranchKeepN       *int `json:"branch_keep_n"`
 		RecencyHours      *int `json:"recency_hours"`
 		DeletedBranchDays *int `json:"deleted_branch_days"`
 	}
@@ -54,10 +55,18 @@ func (s *Server) apiUpdateRetention(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "keep_n must be 0..100000 and recency_hours 0..87600", http.StatusBadRequest)
 		return
 	}
-	// An omitted deleted_branch_days carries the stored value forward.
+	// An omitted branch_keep_n or deleted_branch_days carries the stored value forward.
 	current, err := s.db.GetRetentionSettings(ctx)
 	if err != nil {
 		s.retentionError(w, r, err)
+		return
+	}
+	branchKeepN := current.BranchKeepN
+	if body.BranchKeepN != nil {
+		branchKeepN = *body.BranchKeepN
+	}
+	if branchKeepN < 0 || branchKeepN > 100000 {
+		http.Error(w, "branch_keep_n must be 0..100000", http.StatusBadRequest)
 		return
 	}
 	deletedBranchDays := current.DeletedBranchDays
@@ -69,7 +78,12 @@ func (s *Server) apiUpdateRetention(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := s.db.UpdateRetentionSettings(ctx, *body.KeepN, *body.RecencyHours, deletedBranchDays); err != nil {
+	if err := s.db.UpdateRetentionSettings(ctx, db.RetentionSettings{
+		KeepN:             *body.KeepN,
+		BranchKeepN:       branchKeepN,
+		RecencyHours:      *body.RecencyHours,
+		DeletedBranchDays: deletedBranchDays,
+	}); err != nil {
 		s.retentionError(w, r, err)
 		return
 	}
@@ -150,6 +164,7 @@ func (s *Server) retentionError(w http.ResponseWriter, r *http.Request, err erro
 func (s *Server) retentionResponse(settings db.RetentionSettings, preview retention.Report) map[string]any {
 	return map[string]any{
 		"keep_n":              settings.KeepN,
+		"branch_keep_n":       settings.BranchKeepN,
 		"recency_hours":       settings.RecencyHours,
 		"deleted_branch_days": settings.DeletedBranchDays,
 		// The background sweeper is deploy-level config the dashboard cannot change.

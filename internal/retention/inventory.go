@@ -103,6 +103,7 @@ type InventoryTotals struct {
 // InventoryPolicy is the policy the inventory was computed under.
 type InventoryPolicy struct {
 	KeepN         int       `json:"keep_n"`
+	BranchKeepN   int       `json:"branch_keep_n"`
 	RecencyHours  float64   `json:"recency_hours"`
 	RecencyCutoff time.Time `json:"recency_cutoff"`
 }
@@ -127,6 +128,7 @@ func (r *Retention) Inventory(ctx context.Context) (Inventory, error) {
 		GeneratedAt: now.UTC(),
 		Policy: InventoryPolicy{
 			KeepN:         r.cfg.KeepN,
+			BranchKeepN:   r.cfg.BranchKeepN,
 			RecencyHours:  r.cfg.RecencyGuard.Hours(),
 			RecencyCutoff: cutoff,
 		},
@@ -157,7 +159,7 @@ func (r *Retention) Inventory(ctx context.Context) (Inventory, error) {
 	}
 	holds := make(map[int64][]string, len(facts))
 	for _, f := range facts {
-		h := releaseHolds(f, r.cfg.KeepN, cutoff)
+		h := releaseHolds(f, r.cfg, cutoff)
 		// Branch existence is not in the facts table, so the deleted-branch result
 		// comes from the plan.
 		if deletedBranch.Contains(f.ID) {
@@ -217,7 +219,7 @@ func (r *Retention) Inventory(ctx context.Context) (Inventory, error) {
 
 // releaseHolds gives every pin that keeps a release, and an empty slice when
 // eviction takes it.
-func releaseHolds(f db.ListReleaseRetentionFactsRow, keepN int, cutoff time.Time) []string {
+func releaseHolds(f db.ListReleaseRetentionFactsRow, cfg Config, cutoff time.Time) []string {
 	var holds []string
 	inGuard := !f.CreatedAt.Before(cutoff)
 
@@ -237,7 +239,11 @@ func releaseHolds(f db.ListReleaseRetentionFactsRow, keepN int, cutoff time.Time
 	if f.DockerArtifactCount > 0 {
 		holds = append(holds, HoldDocker)
 	}
-	keep := int64(keepN)
+	// The default branch and every other branch have their own keep count.
+	keep := int64(cfg.BranchKeepN)
+	if f.OnDefaultBranch != 0 {
+		keep = int64(cfg.KeepN)
+	}
 	if keep < 1 {
 		keep = 1
 	}

@@ -13,13 +13,24 @@ import (
 	"github.com/wow-look-at-my/go-containers/set"
 )
 
-// Config controls retention policy. KeepN published releases are kept on each
+// Config is the retention policy. docs/retention.md describes each field.
 type Config struct {
-	KeepN        int
+	KeepN int
+	// BranchKeepN is the keep-N of every branch but the project's default branch.
+	BranchKeepN  int
 	RecencyGuard time.Duration
 	// DeletedBranches turns on the pass that removes the builds of a branch its repository no longer lists.
 	DeletedBranches bool
 	Enforce         bool
+}
+
+// Policy resolves the config against now into the cutoffs the queries take.
+func (c Config) Policy(now time.Time) db.EvictionPolicy {
+	return db.EvictionPolicy{
+		KeepN:         int64(c.KeepN),
+		BranchKeepN:   int64(c.BranchKeepN),
+		RecencyCutoff: now.Add(-c.RecencyGuard),
+	}
 }
 
 // Retention is the eviction engine shared by the background sweeper, the gc CLI,
@@ -47,6 +58,7 @@ func (r *Retention) WithRecordDeleter(d RecordDeleter) *Retention {
 func ConfigFromSettings(s db.RetentionSettings, enforce bool) Config {
 	return Config{
 		KeepN:           s.KeepN,
+		BranchKeepN:     s.BranchKeepN,
 		RecencyGuard:    time.Duration(s.RecencyHours) * time.Hour,
 		DeletedBranches: s.DeletedBranchDays > 0,
 		Enforce:         enforce,
@@ -99,13 +111,13 @@ func (r *Retention) Run(ctx context.Context) (Report, error) { return r.run(ctx,
 
 func (r *Retention) run(ctx context.Context, enforce bool) (Report, error) {
 	rep := Report{Enforced: enforce}
-	cutoff := r.clock().Add(-r.cfg.RecencyGuard)
+	policy := r.cfg.Policy(r.clock())
 
-	abandoned, err := r.db.ListAbandonedReleases(ctx, cutoff)
+	abandoned, err := r.db.ListAbandonedReleases(ctx, policy.RecencyCutoff)
 	if err != nil {
 		return rep, fmt.Errorf("list abandoned releases: %w", err)
 	}
-	evictable, err := r.db.ListEvictableReleases(ctx, int64(r.cfg.KeepN), cutoff)
+	evictable, err := r.db.ListEvictableReleases(ctx, policy)
 	if err != nil {
 		return rep, fmt.Errorf("list evictable releases: %w", err)
 	}
