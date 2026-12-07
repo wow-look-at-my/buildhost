@@ -1,5 +1,5 @@
-// The deleted-branch pass asks GitHub about every branch, which takes longer
-// than a request may stay open. The dashboard starts it as a job and polls it.
+// The deleted-branch check and the delete after it each take longer than a
+// request may stay open. The dashboard starts each and polls the job.
 
 package admin
 
@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"sync"
@@ -40,6 +41,51 @@ type branchJob struct {
 	// deletable is what the check found deletable. A delete takes it once.
 	deletable []retention.ReleaseRef
 	deleted   bool
+	// del is the delete of those builds. Its state is empty until a delete starts.
+	del branchDelete
+}
+
+// branchDelete is the delete of the builds one check listed.
+type branchDelete struct {
+	state      string
+	builds     int
+	startedAt  time.Time
+	finishedAt time.Time
+	report     map[string]any
+	err        string
+}
+
+func (d *branchDelete) json() map[string]any {
+	out := map[string]any{
+		"state":       d.state,
+		"builds":      d.builds,
+		"started_at":  rfc3339OrEmpty(d.startedAt),
+		"finished_at": rfc3339OrEmpty(d.finishedAt),
+		"error":       d.err,
+	}
+	if d.report != nil {
+		out["report"] = d.report
+	}
+	return out
+}
+
+// finishDelete records how the delete ended.
+func (j *branchJob) finishDelete(report map[string]any, err error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.del.finishedAt = time.Now()
+	if err != nil {
+		j.del.state, j.del.err = branchJobFailed, err.Error()
+		return
+	}
+	j.del.state, j.del.report = branchJobDone, report
+}
+
+// busy reports whether the check or its delete still runs.
+func (j *branchJob) busy() bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return j.state == branchJobRunning || j.del.state == branchJobRunning
 }
 
 func (j *branchJob) Total(n int) {
@@ -88,6 +134,7 @@ func (j *branchJob) takeDeletable() ([]retention.ReleaseRef, error) {
 	j.deleted = true
 	refs := j.deletable
 	j.deletable = nil
+	j.del = branchDelete{state: branchJobRunning, builds: len(refs), startedAt: time.Now()}
 	return refs, nil
 }
 
@@ -116,6 +163,9 @@ func (j *branchJob) snapshot(since int) map[string]any {
 	if j.report != nil {
 		out["report"] = j.report
 	}
+	if j.del.state != "" {
+		out["delete"] = j.del.json()
+	}
 	return out
 }
 
@@ -130,15 +180,10 @@ func (s *Server) apiStartBranchJob(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.branchJobMu.Lock()
-	if cur := s.branchJob; cur != nil {
-		cur.mu.Lock()
-		running := cur.state == branchJobRunning
-		cur.mu.Unlock()
-		if running {
-			s.branchJobMu.Unlock()
-			http.Error(w, "a deleted-branch pass is already running", http.StatusConflict)
-			return
-		}
+	if cur := s.branchJob; cur != nil && cur.busy() {
+		s.branchJobMu.Unlock()
+		http.Error(w, "a deleted-branch check or delete is already running", http.StatusConflict)
+		return
 	}
 	s.branchJobSeq++
 	job := &branchJob{id: s.branchJobSeq, state: branchJobRunning, startedAt: time.Now()}
@@ -166,10 +211,16 @@ func (s *Server) runBranchJob(ctx context.Context, job *branchJob, settings db.R
 	job.finish(out, rep.DeletedBranchReleases, nil)
 }
 
+// deleteBranchReleases is the delete a job runs. A test replaces it.
+var deleteBranchReleases = func(ctx context.Context, ret *retention.Retention, refs []retention.ReleaseRef) (retention.Report, error) {
+	return ret.DeleteBranchReleases(ctx, refs)
+}
+
 // apiDeleteCheckedBranches (POST /api/retention/deleted-branches/delete)
-// deletes the builds that a finished check listed, in this request, and asks
-// GitHub nothing. Body {job_id}: the check the operator looked at. A delete
-// runs once per check.
+// starts the delete of the builds that a finished check listed, and answers
+// before the delete ends. The delete asks GitHub nothing, and the caller polls
+// the job for its result. Body {job_id}: the check the operator looked at. A
+// delete runs once per check.
 func (s *Server) apiDeleteCheckedBranches(w http.ResponseWriter, r *http.Request) {
 	var body struct {
 		JobID int64 `json:"job_id"`
@@ -196,19 +247,33 @@ func (s *Server) apiDeleteCheckedBranches(w http.ResponseWriter, r *http.Request
 	}
 	settings, err := s.db.GetRetentionSettings(r.Context())
 	if err != nil {
+		job.finishDelete(nil, err)
 		s.retentionError(w, r, err)
 		return
 	}
-	rep, err := retention.New(s.db, s.store, retention.ConfigFromSettings(settings, true)).DeleteBranchReleases(r.Context(), refs)
+
+	// The delete outlives the request that started it.
+	ctx := context.WithoutCancel(r.Context())
+	go s.runBranchDelete(ctx, job, settings, refs)
+
+	w.WriteHeader(http.StatusAccepted)
+	s.writeJSON(w, job.snapshot(math.MaxInt))
+}
+
+func (s *Server) runBranchDelete(ctx context.Context, job *branchJob, settings db.RetentionSettings, refs []retention.ReleaseRef) {
+	ret := retention.New(s.db, s.store, retention.ConfigFromSettings(settings, true))
+	rep, err := deleteBranchReleases(ctx, ret, refs)
 	if err != nil {
-		s.retentionError(w, r, err)
+		// A delete that stops part way keeps what it removed, so the operator must check again.
+		slog.ErrorContext(ctx, "deleted-branch delete failed", "check", job.id, "builds", len(refs), "err", err)
+		job.finishDelete(nil, err)
 		return
 	}
-	slog.Warn("deleted-branch builds removed via admin dashboard",
+	slog.WarnContext(ctx, "deleted-branch builds removed via admin dashboard",
 		"check", job.id, "releases", rep.Releases(), "blobs_freed", rep.BlobsDeleted, "bytes_freed", rep.ReclaimableBytes)
 	out := reportJSON(rep)
 	out["deleted_branch_days"] = settings.DeletedBranchDays
-	s.writeJSON(w, out)
+	job.finishDelete(out, nil)
 }
 
 // apiBranchJob (GET /api/retention/deleted-branches/jobs/current?since=N)

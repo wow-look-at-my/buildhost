@@ -457,10 +457,10 @@ jobs:
             arm64|aarch64) arch=arm64 ;;
             *) echo "unsupported arch"; exit 1 ;;
           esac
-          # Publish the REAL go-toolchain binary from the live registry. The same endpoint stalls now and then, so the transfer is kept from hanging forever.
+          # Publish a REAL binary from the live registry under the fixture name go-toolchain. The binary is dats: a small APE that go-toolchain built. It is the newest release of the dats default branch, which retention never deletes. The same endpoint stalls now and then, so the transfer is kept from hanging forever.
           curl -fsSL --compressed --retry 5 --retry-all-errors --retry-delay 2 \
             --connect-timeout 30 --speed-limit 1024 --speed-time 60 \
-            "https://dl.pazer.build/go-toolchain?branch=v1&os=$os&arch=$arch" \
+            "https://dl.pazer.build/dats?os=$os&arch=$arch" \
             -o "${{ runner.temp }}/go-toolchain"
           chmod +x "${{ runner.temp }}/go-toolchain"
           file "${{ runner.temp }}/go-toolchain"
