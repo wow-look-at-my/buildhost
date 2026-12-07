@@ -457,17 +457,11 @@ jobs:
             arm64|aarch64) arch=arm64 ;;
             *) echo "unsupported arch"; exit 1 ;;
           esac
-          # Publish the REAL go-toolchain binary from the live registry. The registry serves only the newest builds a branch still holds, so the release it labels v1 comes and goes: take that release when it is there and the project's newest release when it is not. The same endpoint stalls now and then, so the transfer is kept from hanging forever.
-          if ! curl -fsSL --compressed --retry 5 --retry-all-errors --retry-delay 2 \
+          # Publish a REAL binary from the live registry under the fixture name go-toolchain. The binary is dats: a small APE that go-toolchain built. It is the newest release of the dats default branch, which retention never deletes. The same endpoint stalls now and then, so the transfer is kept from hanging forever.
+          curl -fsSL --compressed --retry 5 --retry-all-errors --retry-delay 2 \
             --connect-timeout 30 --speed-limit 1024 --speed-time 60 \
-            "https://dl.pazer.build/go-toolchain?branch=v1&os=$os&arch=$arch" \
-            -o "${{ runner.temp }}/go-toolchain"; then
-            echo "::warning::the live registry lists no v1 release of go-toolchain for $os/$arch; taking the project's newest release"
-            curl -fsSL --compressed --retry 5 --retry-all-errors --retry-delay 2 \
-              --connect-timeout 30 --speed-limit 1024 --speed-time 60 \
-              "https://dl.pazer.build/go-toolchain?os=$os&arch=$arch" \
-              -o "${{ runner.temp }}/go-toolchain"
-          fi
+            "https://dl.pazer.build/dats?os=$os&arch=$arch" \
+            -o "${{ runner.temp }}/go-toolchain"
           chmod +x "${{ runner.temp }}/go-toolchain"
           file "${{ runner.temp }}/go-toolchain"
           ./buildhost project create \
@@ -697,21 +691,6 @@ jobs:
               > "${{ runner.temp }}/buildhost-release-hostile.toml"
             ./buildhost publish --manifest "${{ runner.temp }}/buildhost-release-hostile.toml"
           done
-      # The tap serves a project's formula only once the digest of the artifact it serves has landed, and one tap refresh waits about five seconds for that digest. The seeded go-toolchain artifact is far larger than the fixtures, so its digest outlives a refresh: poll the tap's file server until the formula is there, and fail here rather than hand the suites a tap with no go-toolchain formula.
-      - name: Wait for the tap to serve the seeded go-toolchain formula
-        shell: bash
-        run: |
-          set -euo pipefail
-          url="http://git.localhost:18080/brew/tap.git/Formula/go-toolchain.rb"
-          for attempt in $(seq 1 60); do
-            if curl -fsS "$url" > /dev/null; then
-              echo "the tap serves go-toolchain.rb after attempt $attempt"
-              exit 0
-            fi
-            sleep 10
-          done
-          echo "::error::$url was never served, so the brew suites would find no go-toolchain formula"
-          exit 1
       # Each suite runs the documented flow in its own setup and then asserts
       - env:
           BREW_HOST: brew.localhost:18080
