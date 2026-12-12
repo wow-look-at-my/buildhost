@@ -215,19 +215,17 @@ func TestServeFormula_EmitsAllSupportedPlatforms(t *testing.T) {
 	assert.Contains(t, body, "on_intel do")
 	assert.Contains(t, body, "os=darwin")
 	assert.Contains(t, body, "arch=arm64")
-	assert.Contains(t, body, "fmt=tar.gz")
+	assert.Contains(t, body, "fmt=stripped")
 	assert.Contains(t, body, "v=v1.2.3")
 	assert.NotContains(t, body, "os=windows")
 	// Dual-OS: importable everywhere as-is, so no platform gate; the top-level
 	assert.NotContains(t, body, "depends_on")
-	assert.Contains(t, body, "\n  url \"https://dl.example.com:18080/go-toolchain?arch=amd64&fmt=tar.gz&os=linux&v=v1.2.3\"\n")
+	assert.Contains(t, body, "\n  url \"https://dl.example.com:18080/go-toolchain?arch=amd64&fmt=stripped&os=linux&v=v1.2.3\", using: CompressedCurlDownloadStrategy\n")
 
-	tgz, err := h.Gen.Generate(ctx, repackage.FormatTarGZ, *proj, *rel, darwinARM, "https://example.com")
-	require.NoError(t, err)
-	data, err := io.ReadAll(tgz.Reader)
-	require.NoError(t, err)
-	sum := sha256.Sum256(data)
-	assert.Contains(t, body, fmt.Sprintf(`sha256 "%x"`, sum))
+	// The digest is the binary's own, with no archive around it.
+	assert.Contains(t, body, fmt.Sprintf(`sha256 "%x"`, sha256.Sum256([]byte("darwin-arm64"))))
+	sum, _ := payloadDigest(t, h, darwinARM)
+	assert.Contains(t, body, fmt.Sprintf("sha256 %q", sum))
 }
 
 func TestServeTap_GeneratesDumbGitRepo(t *testing.T) {
@@ -365,13 +363,8 @@ func TestServeFormula_LinuxOnlyCarriesTopLevelURLAndDependsOnLinux(t *testing.T)
 	assert.NotContains(t, body, "depends_on :macos")
 
 	// The top-level (stable) url/sha256 is the canonical linux/amd64 resource
-	tgz, err := h.Gen.Generate(ctx, repackage.FormatTarGZ, *proj, *rel, a, "https://example.com")
-	require.NoError(t, err)
-	payload, err := io.ReadAll(tgz.Reader)
-	require.NoError(t, err)
-	require.NoError(t, tgz.Reader.Close())
-	wantSHA := fmt.Sprintf("%x", sha256.Sum256(payload))
-	wantURL := `url "https://dl.example.com/gcc?arch=amd64&fmt=tar.gz&os=linux&v=1.0.0"`
+	wantSHA, _ := payloadDigest(t, h, a)
+	wantURL := `url "https://dl.example.com/gcc?arch=amd64&fmt=stripped&os=linux&v=1.0.0", using: CompressedCurlDownloadStrategy`
 	assert.Contains(t, body, "\n  "+wantURL+"\n  sha256 \""+wantSHA+"\"\n")
 	assert.Equal(t, 2, strings.Count(body, wantURL), "top-level url plus the on_linux block")
 	assert.Equal(t, 2, strings.Count(body, fmt.Sprintf("sha256 %q", wantSHA)))

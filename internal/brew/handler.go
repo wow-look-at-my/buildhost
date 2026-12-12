@@ -111,7 +111,7 @@ type Handler struct {
 	// tapRefreshes holds the in-flight refresh of each lineage directory.
 	tapRefreshes map[string]*tapRefresh
 
-	// fillMu guards the background tar.gz digest filler (queueDigestFill).
+	// fillMu guards the background digest filler (queueDigestFill).
 	fillMu      sync.Mutex
 	fillQueue   []digestFill
 	filling     map[string]bool

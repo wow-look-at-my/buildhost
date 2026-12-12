@@ -92,13 +92,13 @@ func TestServePrivateTap_TokenScopedTapIncludesPrivateFormula(t *testing.T) {
 	assert.Contains(t, all, "ns-secretapp.rb")
 	assert.Contains(t, all, "using: BuildhostCurlDownloadStrategy")
 	assert.Contains(t, all, "class NsSecretapp < Formula")
-	// Slash-named projects install by BASENAME: the tar.gz's only top-level
+	// Slash-named projects install by BASENAME: brew names the download.
 	assert.Contains(t, all, `bin.install "secretapp"`)
 	assert.NotContains(t, all, `bin.install "ns/secretapp"`)
 	// The formula carries the strategy inline and never embeds a token.
 	assert.NotContains(t, all, "require_relative")
 	assert.Contains(t, all, `ENV["HOMEBREW_BUILDHOST_TOKEN"]`)
-	assert.Contains(t, all, "class BuildhostCurlDownloadStrategy < CurlDownloadStrategy")
+	assert.Contains(t, all, "class BuildhostCurlDownloadStrategy < CompressedCurlDownloadStrategy")
 }
 
 func TestScopedTap_PublicFormulaStaysPlain(t *testing.T) {
@@ -115,6 +115,7 @@ func TestScopedTap_PublicFormulaStaysPlain(t *testing.T) {
 	all := tapFilesText(files)
 	assert.Contains(t, all, "class Pubapp < Formula")
 	assert.NotContains(t, all, "using: BuildhostCurlDownloadStrategy\n      sha256")
+	assert.Contains(t, all, "using: CompressedCurlDownloadStrategy\n      sha256")
 	assert.NotContains(t, all, "require_relative")
 }
 
@@ -212,7 +213,7 @@ func TestServeFormula_PrivateProjectUsesTokenStrategyAndNoStore(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code)
 	assert.Equal(t, "private, no-store", rec.Header().Get("Cache-Control"))
 	body := rec.Body.String()
-	assert.Contains(t, body, "class BuildhostCurlDownloadStrategy < CurlDownloadStrategy")
+	assert.Contains(t, body, "class BuildhostCurlDownloadStrategy < CompressedCurlDownloadStrategy")
 	assert.Contains(t, body, "using: BuildhostCurlDownloadStrategy")
 	// The formula must never embed the caller's token.
 	assert.NotContains(t, body, "token=")

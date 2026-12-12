@@ -23,7 +23,7 @@ func lineageDir(h *Handler) string {
 	return h.tapLineageDir(tapLineageKey(req))
 }
 
-// addBrokenRelease publishes a release whose tar.gz cannot be built: its blob is gone.
+// addBrokenRelease publishes a release whose digest cannot be built: its blob is gone.
 func addBrokenRelease(t *testing.T, d *db.DB, proj *db.Project, version string, num int64) {
 	t.Helper()
 	ctx := context.Background()
