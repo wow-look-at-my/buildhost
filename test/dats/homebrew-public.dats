@@ -120,6 +120,25 @@ tests:
 		stdout:
 			- "binary-url"
 
+	# The compression is the HTTP content coding of the response. curl decodes
+	# it as it writes, so the file brew caches is the file brew installs.
+	- desc: brew receives a compressed response and caches the binary itself
+	  cmd: |
+		set -euo pipefail
+		HOMEBREW_CURL_VERBOSE=1 HOMEBREW_DOWNLOAD_CONCURRENCY=1 brew fetch --force pazer/build/dep-lib > fetch.txt 2>&1 \
+			|| { cat fetch.txt >&2; exit 1; }
+		grep -i '^> accept-encoding: ' fetch.txt >&2 \
+			|| { echo "brew sent no Accept-Encoding" >&2; cat fetch.txt >&2; exit 1; }
+		grep -iE '^< content-encoding: (zstd|gzip|br)' fetch.txt >&2 \
+			|| { echo "the download was not compressed in transit" >&2; cat fetch.txt >&2; exit 1; }
+		cached="$(brew --cache pazer/build/dep-lib)"
+		cmp "$cached" "$(brew --prefix pazer/build/dep-lib)/bin/dep-lib" \
+			|| { echo "the cached download is not the installed binary" >&2; exit 1; }
+		echo "compressed-in-transit"
+	  outputs:
+		stdout:
+			- "compressed-in-transit"
+
 	# The generated formula opts out with skip_clean "bin". This is what turns
 	# a regression in that codegen red instead of shipping a binary users
 	# cannot run.
