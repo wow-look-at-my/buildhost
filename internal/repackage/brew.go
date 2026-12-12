@@ -39,7 +39,8 @@ func (b *Brew) Applicable(a db.Artifact) bool {
 
 // brewTemplate always emits a TOP-LEVEL url/sha256 (the canonical resource,
 
-var brewTemplate = template.Must(template.New("formula").Parse(`{{ if .Private }}{{ .PrivateStrategy }}
+var brewTemplate = template.Must(template.New("formula").Parse(`{{ .DownloadStrategy }}
+{{ if .Private }}{{ .PrivateStrategy }}
 {{ end }}class {{ .ClassName }} < Formula
   desc "{{ .Description }}"
   homepage "{{ .Homepage }}"
@@ -50,7 +51,7 @@ var brewTemplate = template.Must(template.New("formula").Parse(`{{ if .Private }
   # A renamed class pins one release, so it must not link over the latest one.
   keg_only "it pins one release, and the unversioned formula links the same command" if name.to_s.split("::").last != "{{ .BaseClassName }}"
 
-  url "{{ .Canonical.URL }}"{{ if .Private }}, using: BuildhostCurlDownloadStrategy{{ end }}
+  url "{{ .Canonical.URL }}", using: {{ .Strategy }}
   sha256 "{{ .Canonical.SHA256 }}"
   {{- if .DependsOnOS }}
   depends_on :{{ .DependsOnOS }}
@@ -62,7 +63,7 @@ var brewTemplate = template.Must(template.New("formula").Parse(`{{ if .Private }
   {{- range .Resources }}
   on_{{ .OS }} do
     on_{{ .Arch }} do
-      url "{{ .URL }}"{{ if $.Private }}, using: BuildhostCurlDownloadStrategy{{ end }}
+      url "{{ .URL }}", using: {{ $.Strategy }}
       sha256 "{{ .SHA256 }}"
     end
   end
@@ -108,6 +109,12 @@ func brewInstallName(project string) string {
 	return project
 }
 
+// BrewDownloadStrategy is the Ruby download strategy every formula carries
+// inline. It makes curl ask for a compressed transfer and decode it.
+//
+//go:embed brew-download-strategy.rb
+var BrewDownloadStrategy string
+
 // BrewPrivateStrategy is the Ruby download strategy every private formula
 // carries inline. An extracted formula lands in another tap, so it cannot
 // require a file from this.
@@ -116,6 +123,9 @@ func brewInstallName(project string) string {
 var BrewPrivateStrategy string
 
 type brewData struct {
+	DownloadStrategy string
+	// Strategy is the class each url downloads with.
+	Strategy        string
 	ClassName       string
 	Name            string
 	InstallName     string
@@ -220,18 +230,24 @@ func RenderBrewFormula(f BrewFormula) (*Output, error) {
 	if formula == "" {
 		formula = BrewFormulaName(f.Name)
 	}
+	strategy := "CompressedCurlDownloadStrategy"
+	if f.Private {
+		strategy = "BuildhostCurlDownloadStrategy"
+	}
 	d := brewData{
-		ClassName:       f.ClassName,
-		Name:            sanitizeBrewString(f.Name),
-		InstallName:     sanitizeBrewString(brewInstallName(f.Name)),
-		Description:     sanitizeBrewString(f.Description),
-		Homepage:        sanitizeBrewString(f.Homepage),
-		Version:         sanitizeBrewString(f.Version),
-		License:         sanitizeBrewString(f.License),
-		Kind:            f.Kind,
-		Private:         f.Private,
-		PrivateStrategy: BrewPrivateStrategy,
-		BaseClassName:   BrewClassName(formula),
+		DownloadStrategy: BrewDownloadStrategy,
+		Strategy:         strategy,
+		ClassName:        f.ClassName,
+		Name:             sanitizeBrewString(f.Name),
+		InstallName:      sanitizeBrewString(brewInstallName(f.Name)),
+		Description:      sanitizeBrewString(f.Description),
+		Homepage:         sanitizeBrewString(f.Homepage),
+		Version:          sanitizeBrewString(f.Version),
+		License:          sanitizeBrewString(f.License),
+		Kind:             f.Kind,
+		Private:          f.Private,
+		PrivateStrategy:  BrewPrivateStrategy,
+		BaseClassName:    BrewClassName(formula),
 		// The service block references opt_bin/<InstallName>, which exists
 		Service:     f.Service && f.Kind == "binary",
 		Canonical:   brewCanonicalResource(f.Resources),
@@ -289,14 +305,14 @@ func (b *Brew) Repackage(_ context.Context, input Input) (*Output, error) {
 
 	var url string
 	if input.DownloadURL != nil {
-		url = input.DownloadURL(input.Project.Name, version, input.Artifact.OS, input.Artifact.Arch, "tar.gz")
+		url = input.DownloadURL(input.Project.Name, version, input.Artifact.OS, input.Artifact.Arch, PayloadFormat)
 	} else {
 		dlBase := dlServiceURL(input.BaseURL)
 		q := neturl.Values{"os": {string(input.Artifact.OS)}, "arch": {string(input.Artifact.Arch)}}
 		if version != "" {
 			q.Set("v", "v"+version)
 		}
-		q.Set("fmt", "tar.gz")
+		q.Set("fmt", PayloadFormat)
 		url = dlBase + "/" + input.Project.Name + "?" + q.Encode()
 	}
 

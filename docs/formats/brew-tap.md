@@ -48,7 +48,7 @@ The tap HISTORY holds every published default-branch release. `brew version-inst
 
 `TestSmartClone_HistoryHoldsEveryVersion` guards it.
 
-A history formula needs the tar.gz digest of every artifact of every release. A tap request never computes one for a past release: `formulaHistory` mode leaves a release with an uncached digest out and queues it. This is on the handler's one background filler (`queueDigestFill`). When the queue drains the filler drops every live lineage, so the next fetch appends the release. `buildhost serve` queues every missing digest at start (`brew.BackfillHistoryDigests`), which covers the first deploy and every `TransformVersion` bump. Hashing past releases on the request path pinned the CPU on a first clone.
+A history formula needs the digest of every artifact of every release. A tap request never computes one for a past release: `formulaHistory` mode leaves a release with an uncached digest out and queues it. This is on the handler's one background filler (`queueDigestFill`). When the queue drains the filler drops every live lineage, so the next fetch appends the release. `buildhost serve` queues every missing digest at start (`brew.BackfillHistoryDigests`), which covers the first deploy and every `TransformVersion` bump. Hashing past releases on the request path pinned the CPU on a first clone.
 
 `TestTap_BuildDigestsLatestReleaseOnly` and `TestTapHistory_PendingDigestFillsInBackground` guard it.
 
@@ -100,7 +100,7 @@ On Linux, brew's systemd user units carry no graphical-session ordering and no e
 
 A non-binary kind never emits the block, because the block references `opt_bin`, which only `bin.install` stages. The flag-off rendering is pinned BYTE-Same to the pre-flag output. Formula bytes feed the tap's content-addressed git objects, so off-state drift mints a spurious tap commit for every project.
 
-A slash-named project calls `bin.install` on the BASENAME. The tar.gz's only top-level entry is the namespace dir, and brew strips a lone top-level dir when it unpacks. The staged file is therefore just the basename. An install of the slashed path answers ENOENT.
+A slash-named project calls `bin.install` on the BASENAME. The download's `Content-Disposition` names the project, and brew keeps only the basename of that name. The staged file is therefore just the basename. An install of the slashed path answers ENOENT.
 
 ## Installed file modes
 
@@ -108,15 +108,35 @@ A slash-named project calls `bin.install` on the BASENAME. The tar.gz's only top
 
 A Cosmopolitan APE binary such as go-toolchain was therefore installed `0444`. Nothing was able to execute it. `0555` is no better. An APE assimilates itself on first run, which rewrites its own file into a native ELF or Mach-O. Without the write bit it dies with "cannot create <path>: Permission denied".
 
-`skip_clean` prunes the Cleaner for `bin`, through `Formula#skip_clean?` and `Find.prune`. The installed `0755` therefore survives. The mode the tar.gz ships, which is `0755` for `kind=binary`, is irrelevant to brew either way. A non-binary kind stages nothing under `bin` and keeps the default cleanup. This was verified against Homebrew 6.x on Linux, end to end: `0444` before, and `0755` plus a successful self-assimilating run after.
+`skip_clean` prunes the Cleaner for `bin`, through `Formula#skip_clean?` and `Find.prune`. The installed `0755` therefore survives. The mode of the downloaded file is irrelevant to brew either way. A non-binary kind stages nothing under `bin` and keeps the default cleanup. This was verified against Homebrew 6.x on Linux, end to end: `0444` before, and `0755` plus a successful self-assimilating run after.
+
+## The download is the binary, compressed in transit
+
+A formula `url` is `dl.{domain}/{project}?arch=&fmt=stripped&os=&v=`. It serves the binary itself. No archive wraps it, so brew has nothing to extract. The `sha256` is the checksum of that binary. `docs/http/static-endpoint.md` describes the `stripped` format.
+
+The compression is standard HTTP content coding. The client names what it accepts in `Accept-Encoding`. The server answers with a `Content-Encoding` that the client named, or with the plain bytes. Every answer decodes to the same bytes. Any HTTP client can use the URL:
+
+```bash
+curl --compressed -LO "https://dl.pazer.build/go-toolchain?arch=arm64&fmt=stripped&os=darwin"
+```
+
+Homebrew's own curl call sends no `Accept-Encoding`, and its formula DSL has no option that adds one. Every formula therefore carries `repackage.BrewDownloadStrategy` inline (`internal/repackage/brew-download-strategy.rb`). `CompressedCurlDownloadStrategy` adds curl's `--compressed` flag to the download and nothing else. curl then sends `Accept-Encoding`. It decodes the response as it writes the file. curl offers the codings it was built with. macOS curl takes gzip. A curl with zstd support takes zstd.
+
+The class holds nothing of buildhost. A formula with the class and its `using:` removed still installs: brew then fetches the same bytes with no compression, and the checksum still matches. `brew extract` copies the class with the formula, which is why it is inline. Homebrew loads each formula file in a module of its own, so the class of one formula never replaces the class of another.
+
+The class drops curl's resume arguments. A byte range of a compressed body cannot be decoded. The header probe that brew makes before a download goes through `curl_output`, which the class leaves alone. The probe therefore reads the length of the plain bytes, which is the length of the cached file.
+
+`BuildhostCurlDownloadStrategy`, the private strategy above, is a subclass, so a private download is compressed the same way. `TestBrewDownloadStrategy_AsksCurlForCompression` runs both classes in Ruby. The `homebrew-public` e2e suite asserts that brew received a compressed response and cached the binary itself.
 
 ## Digest cache
 
-A formula download URL points at a tar.gz artifact. Each sha256 is computed from the same tar.gz payload Homebrew downloads. Each one is **cached in `packaged_artifacts` under `format="tar.gz"`**. `tarGZSHA256` in `formula.go` does that. It fills lazily on the first request. Every later request is a DB read, rather than a full repackage and hash per artifact.
+Each sha256 is computed from the bytes the download URL decodes to, which are the bytes of `repackage.OpenArtifactStream`. Each one is **cached in `packaged_artifacts` under `format="stripped"`**. `payloadSHA256` in `formula.go` does that. It fills lazily on the first request. Every later request is a DB read, rather than a strip and hash per artifact.
 
-The row is a digest cache only. `storage_key` records the SOURCE artifact blob. No tar.gz is stored, and a download still repackages on demand.
+The row is a digest cache only. `storage_key` records the SOURCE artifact blob. No stripped binary is stored, and a download still strips on demand.
 
-That is sound because tar.gz generation is deterministic per artifact. The tar header's name, size and mode are fixed, and every mtime is zero. The gzip header is fixed. The input is content-addressed. `TestTarGZGenerationDeterministic` pins it. The rows ride the existing retention cascade, and `deleteReleaseRows` drops them with their artifacts.
+That is sound because the bytes are fixed per artifact. The input is content-addressed. The strip adds nothing that changes between runs. `TestStrippedELFIsStrippedAndNeverPacked` pins that the served bytes are the hashed bytes. The row's metadata records `repackage.TransformVersion`, and a row from another version is refilled. The rows ride the existing retention cascade, and `deleteReleaseRows` drops them with their artifacts.
+
+A formula that names a `fmt=tar.gz` URL comes from before this design. A release it names still downloads, because the `tar.gz` format still exists.
 
 ## Tap git history
 
@@ -152,7 +172,7 @@ There is one job per project. A newer release supersedes the release its job bui
 
 A job that fails is logged and shown on the admin dashboard. The next refresh starts it again. `TestTapRefresh_ANewerReleaseSupersedesAnUnfinishedDigest` guards it. The history never queues a project's latest release on the background filler, because the job owns it.
 
-The tar.gz names no platform: its entry is the project name, so every platform slot of an APE has the same bytes. One build serves every slot. It writes the slot's row and the artifact's unsuffixed `tar.gz` row, and a slot with no row of its own reads the unsuffixed one. `TestTapRefresh_AnAPEIsHashedOnceForAllItsPlatforms` guards it. Concurrent builds of one artifact for the filler and the single-formula route share one generation (`internal/flight`).
+The download names no platform: an APE is one file, so every platform slot of it has the same bytes. One build serves every slot. It writes the slot's row and the artifact's unsuffixed `stripped` row, and a slot with no row of its own reads the unsuffixed one. `TestTapRefresh_AnAPEIsHashedOnceForAllItsPlatforms` guards it. Concurrent builds of one artifact for the filler and the single-formula route share one generation (`internal/flight`).
 
 When the filler drains, it marks every live lineage stale rather than dropping it, so the next request refreshes. The entry keeps the error of its last refresh: a lineage whose refresh fails keeps answering that error. This happens while the next refresh runs, and never falls back to its old tip in silence. `TestTapLineage_StaleMarkKeepsTheLastError` guards it.
 

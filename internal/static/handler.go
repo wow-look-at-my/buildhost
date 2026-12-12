@@ -26,6 +26,7 @@ var handler staticHandler
 
 func init() {
 	RegisterFmt(&rawFmt{})
+	RegisterFmt(&strippedFmt{})
 	RegisterFmt(&symbolsFmt{})
 
 	auth.OnReady(func() {
@@ -215,13 +216,9 @@ func (h *staticHandler) Serve(w http.ResponseWriter, r *http.Request) {
 	etag := computeETag(sctx, fmtStr)
 	// A recompressed raw download carries its own entity tag, because Vary alone
 	// does not stop a client replaying the identity tag onto a gzip response.
-	if fmtStr == "raw" {
+	if n, ok := f.(negotiatedFmt); ok {
 		w.Header().Set("Vary", "Accept-Encoding")
-		variant := ""
-		if q.Get("debug") == "1" {
-			variant = variantDebug
-		}
-		etag = rawETag(sctx, Negotiate(r.Header.Get("Accept-Encoding")), variant)
+		etag = rawETag(sctx, Negotiate(r.Header.Get("Accept-Encoding")), n.variant(r))
 	}
 	if match := r.Header.Get("If-None-Match"); match == etag {
 		w.WriteHeader(http.StatusNotModified)

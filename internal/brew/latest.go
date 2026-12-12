@@ -173,14 +173,14 @@ func (h *Handler) buildLatestDigests(ctx context.Context, sem chan struct{}, wan
 		if _, _, ok := brewPlatform(a.Artifact); !ok {
 			continue
 		}
-		_, err := h.cachedTarGZSHA256(ctx, a)
+		_, err := h.cachedPayloadSHA256(ctx, a)
 		if err == nil {
 			continue
 		}
 		if !errors.Is(err, errDigestPending) {
 			return err
 		}
-		if _, err := tarGZGenerate(h, ctx, want.project, want.release, a, want.baseURL); err != nil {
+		if _, err := payloadGenerate(h, ctx, want.project, want.release, a, want.baseURL); err != nil {
 			return err
 		}
 	}

@@ -43,7 +43,7 @@ func TestRenderBrewFormula_LinuxOnly(t *testing.T) {
 		BrewResource{OS: "linux", Arch: "intel", URL: "https://dl.example/linux-amd64", SHA256: strings.Repeat("aa", 32)},
 	))
 
-	assert.Contains(t, body, "\n  url \"https://dl.example/linux-amd64\"\n  sha256 \""+strings.Repeat("aa", 32)+"\"\n")
+	assert.Contains(t, body, "\n  url \"https://dl.example/linux-amd64\", using: CompressedCurlDownloadStrategy\n  sha256 \""+strings.Repeat("aa", 32)+"\"\n")
 	assert.Contains(t, body, "\n  depends_on :linux\n")
 	assert.NotContains(t, body, "depends_on :macos")
 	assert.Contains(t, body, "on_linux do")
@@ -55,7 +55,7 @@ func TestRenderBrewFormula_MacOnly(t *testing.T) {
 		BrewResource{OS: "macos", Arch: "arm", URL: "https://dl.example/darwin-arm64", SHA256: strings.Repeat("bb", 32)},
 	))
 
-	assert.Contains(t, body, "\n  url \"https://dl.example/darwin-arm64\"\n")
+	assert.Contains(t, body, "\n  url \"https://dl.example/darwin-arm64\", using: CompressedCurlDownloadStrategy\n")
 	assert.Contains(t, body, "\n  depends_on :macos\n")
 	assert.NotContains(t, body, "depends_on :linux")
 }
@@ -70,7 +70,7 @@ func TestRenderBrewFormula_DualOS(t *testing.T) {
 	assert.NotContains(t, body, "depends_on")
 	assert.Contains(t, body, "on_macos do")
 	assert.Contains(t, body, "on_linux do")
-	assert.Contains(t, body, "\n  url \"https://dl.example/linux-amd64\"\n  sha256 \""+strings.Repeat("cc", 32)+"\"\n")
+	assert.Contains(t, body, "\n  url \"https://dl.example/linux-amd64\", using: CompressedCurlDownloadStrategy\n  sha256 \""+strings.Repeat("cc", 32)+"\"\n")
 }
 
 func TestRenderBrewFormula_PrivateTopLevelURLUsesStrategy(t *testing.T) {
@@ -81,7 +81,7 @@ func TestRenderBrewFormula_PrivateTopLevelURLUsesStrategy(t *testing.T) {
 
 	assert.Contains(t, body, "\n  url \"https://dl.example/x\", using: BuildhostCurlDownloadStrategy\n")
 	// Inline, because brew extract copies the formula into a tap with no lib/.
-	assert.True(t, strings.HasPrefix(body, BrewPrivateStrategy+"\nclass "), body)
+	assert.True(t, strings.HasPrefix(body, BrewDownloadStrategy+"\n"+BrewPrivateStrategy+"\nclass "), body)
 	assert.NotContains(t, body, "require_relative")
 }
 
@@ -101,7 +101,8 @@ func TestRenderBrewFormula_ServiceOffByteIdentical(t *testing.T) {
 		BrewResource{OS: "linux", Arch: "intel", URL: "https://dl.example/linux-amd64", SHA256: strings.Repeat("aa", 32)},
 	))
 
-	want := `class Mytool < Formula
+	want := BrewDownloadStrategy + `
+class Mytool < Formula
   desc "desc"
   homepage "https://example.com"
   version "1.0.0"
@@ -111,12 +112,12 @@ func TestRenderBrewFormula_ServiceOffByteIdentical(t *testing.T) {
   # A renamed class pins one release, so it must not link over the latest one.
   keg_only "it pins one release, and the unversioned formula links the same command" if name.to_s.split("::").last != "Mytool"
 
-  url "https://dl.example/linux-amd64"
+  url "https://dl.example/linux-amd64", using: CompressedCurlDownloadStrategy
   sha256 "` + strings.Repeat("aa", 32) + `"
   depends_on :linux
   on_linux do
     on_intel do
-      url "https://dl.example/linux-amd64"
+      url "https://dl.example/linux-amd64", using: CompressedCurlDownloadStrategy
       sha256 "` + strings.Repeat("aa", 32) + `"
     end
   end

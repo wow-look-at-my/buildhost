@@ -13,7 +13,7 @@ import (
 	"github.com/wow-look-at-my/buildhost/internal/db"
 )
 
-// digestGate holds the tar.gz digests of the gated releases until the gate opens or the caller gives up.
+// digestGate holds the digests of the gated releases until the gate opens or the caller gives up.
 type digestGate struct {
 	mu    sync.Mutex
 	open  chan struct{}
@@ -36,8 +36,8 @@ func newDigestGate(t *testing.T, gated ...string) *digestGate {
 }
 
 func tapGenerateSwap(f func(*Handler, context.Context, db.Project, db.Release, db.PlatformArtifact, string) (string, error)) func(*Handler, context.Context, db.Project, db.Release, db.PlatformArtifact, string) (string, error) {
-	old := tarGZGenerate
-	tarGZGenerate = f
+	old := payloadGenerate
+	payloadGenerate = f
 	return old
 }
 
@@ -54,7 +54,7 @@ func (g *digestGate) generate(h *Handler, ctx context.Context, p db.Project, r d
 			return "", ctx.Err()
 		}
 	}
-	return h.generateTarGZSHA256(ctx, p, r, a, base)
+	return h.generatePayloadSHA256(ctx, p, r, a, base)
 }
 
 func (g *digestGate) count(key string) int {
@@ -121,7 +121,7 @@ func TestTapRefresh_APublishBuildsTheDigestBeforeAnyTapRequest(t *testing.T) {
 	// A digest slower than tapDigestWait: a refresh that starts it keeps the last formula.
 	old := tapGenerateSwap(func(h *Handler, ctx context.Context, p db.Project, r db.Release, pa db.PlatformArtifact, base string) (string, error) {
 		time.Sleep(4 * tapDigestWait)
-		return h.generateTarGZSHA256(ctx, p, r, pa, base)
+		return h.generatePayloadSHA256(ctx, p, r, pa, base)
 	})
 	t.Cleanup(func() { tapGenerateSwap(old) })
 
@@ -174,7 +174,7 @@ func TestTapRefresh_ANewerReleaseSupersedesAnUnfinishedDigest(t *testing.T) {
 		"appa lands on its newest release while the digests of the older ones still wait")
 }
 
-// The tar.gz of an APE is the same bytes on every platform it covers, so it is hashed once.
+// An APE is one file on every platform it covers, so it is hashed once.
 func TestTapRefresh_AnAPEIsHashedOnceForAllItsPlatforms(t *testing.T) {
 	t.Serial("it swaps the digest builder and the tap timings")
 	fastTapTimings(t)
