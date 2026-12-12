@@ -125,7 +125,7 @@ var BrewPrivateStrategy string
 type brewData struct {
 	DownloadStrategy string
 	// Strategy is the class each url downloads with.
-	Strategy string
+	Strategy        string
 	ClassName       string
 	Name            string
 	InstallName     string
@@ -237,17 +237,17 @@ func RenderBrewFormula(f BrewFormula) (*Output, error) {
 	d := brewData{
 		DownloadStrategy: BrewDownloadStrategy,
 		Strategy:         strategy,
-		ClassName:       f.ClassName,
-		Name:            sanitizeBrewString(f.Name),
-		InstallName:     sanitizeBrewString(brewInstallName(f.Name)),
-		Description:     sanitizeBrewString(f.Description),
-		Homepage:        sanitizeBrewString(f.Homepage),
-		Version:         sanitizeBrewString(f.Version),
-		License:         sanitizeBrewString(f.License),
-		Kind:            f.Kind,
-		Private:         f.Private,
-		PrivateStrategy: BrewPrivateStrategy,
-		BaseClassName:   BrewClassName(formula),
+		ClassName:        f.ClassName,
+		Name:             sanitizeBrewString(f.Name),
+		InstallName:      sanitizeBrewString(brewInstallName(f.Name)),
+		Description:      sanitizeBrewString(f.Description),
+		Homepage:         sanitizeBrewString(f.Homepage),
+		Version:          sanitizeBrewString(f.Version),
+		License:          sanitizeBrewString(f.License),
+		Kind:             f.Kind,
+		Private:          f.Private,
+		PrivateStrategy:  BrewPrivateStrategy,
+		BaseClassName:    BrewClassName(formula),
 		// The service block references opt_bin/<InstallName>, which exists
 		Service:     f.Service && f.Kind == "binary",
 		Canonical:   brewCanonicalResource(f.Resources),

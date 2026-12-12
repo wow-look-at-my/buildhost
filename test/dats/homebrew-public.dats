@@ -105,6 +105,21 @@ tests:
 		stdout:
 			- "flow-shape-ok"
 
+	# The formula names the binary itself. An archive would be a second file
+	# for brew to extract.
+	- desc: the formula downloads the binary itself and asks curl for compression
+	  cmd: |
+		set -eu
+		. {shared.env}
+		f="$TAP/Formula/go-toolchain.rb"
+		grep -q 'fmt=stripped' "$f" || { echo "the formula url is not the binary download" >&2; cat "$f" >&2; exit 1; }
+		if grep -q 'fmt=tar' "$f"; then echo "the formula names an archive" >&2; exit 1; fi
+		grep -q 'using: CompressedCurlDownloadStrategy' "$f" || { echo "the formula lost its download strategy" >&2; exit 1; }
+		echo "binary-url"
+	  outputs:
+		stdout:
+			- "binary-url"
+
 	# The generated formula opts out with skip_clean "bin". This is what turns
 	# a regression in that codegen red instead of shipping a binary users
 	# cannot run.
