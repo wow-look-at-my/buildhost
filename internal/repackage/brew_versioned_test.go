@@ -73,5 +73,5 @@ func TestRenderBrewFormula_PrivateStrategyIsGuarded(t *testing.T) {
 	f := baseFormula(BrewResource{OS: "linux", Arch: "intel", URL: "https://dl.example.com/mytool", SHA256: "abc"})
 	f.Private = true
 	body := renderFormula(t, f)
-	assert.True(t, strings.Contains(body, "unless defined?(BuildhostCurlDownloadStrategy)\n  class BuildhostCurlDownloadStrategy < CurlDownloadStrategy\n"))
+	assert.True(t, strings.Contains(body, "unless defined?(BuildhostCurlDownloadStrategy)\n  class BuildhostCurlDownloadStrategy < CompressedCurlDownloadStrategy\n"))
 }

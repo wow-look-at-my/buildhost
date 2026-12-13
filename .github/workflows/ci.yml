@@ -391,6 +391,8 @@ jobs:
       BUILDHOST_BASE_URL: http://localhost:18080
       # Required. This e2e addresses the server as localhost AND as *.localhost service subdomains (brew.localhost, static.localhost). No single host is canonical: "*" is the explicit opt-in to serving every Host.
       BUILDHOST_PRIMARY_DOMAIN: "*"
+      # A busy runner must not turn the compressed download homebrew-public.dats asserts into an uncoded one.
+      BUILDHOST_RECOMPRESS_LOAD_CEILING: "0"
       # CI-speed hygiene only -- these do not alter whether the documented flow
       HOMEBREW_NO_AUTO_UPDATE: "1"
       HOMEBREW_NO_INSTALL_CLEANUP: "1"
