@@ -23,6 +23,19 @@ type rawFmt struct{}
 
 func (f *rawFmt) Name() string { return "raw" }
 
+// negotiatedFmt is a format whose response coding follows Accept-Encoding.
+// variant is the part of its entity tag that is not the coding.
+type negotiatedFmt interface {
+	variant(r *http.Request) string
+}
+
+func (f *rawFmt) variant(r *http.Request) string {
+	if r.URL.Query().Get("debug") == "1" {
+		return variantDebug
+	}
+	return ""
+}
+
 // The ETag variants of a raw download that is not the URL's own payload.
 const (
 	variantDebug    = "-debug"
@@ -112,7 +125,7 @@ func serveUpload(w http.ResponseWriter, r *http.Request, ctx ServeContext, enc c
 func serveCoded(w http.ResponseWriter, r *http.Request, ctx ServeContext, enc coding, open func() (io.ReadCloser, int64, error)) error {
 	sh := ctx.Shaper
 	key := recompress.Key(ctx.Artifact.StorageKey, pack.TransformVersion, string(enc), false)
-	if serveCached(w, ctx, sh, key, enc) {
+	if serveCached(w, ctx, sh, key, enc, "") {
 		return nil
 	}
 	src, size, err := open()
@@ -123,14 +136,14 @@ func serveCoded(w http.ResponseWriter, r *http.Request, ctx ServeContext, enc co
 	if !sh.recompressionAllowed(clientIP(r)) {
 		return sendIdentity(w, ctx, "", src, size)
 	}
-	return streamCoded(w, r, ctx, enc, key, src)
+	return streamCoded(w, r, ctx, enc, key, src, "")
 }
 
 // streamCoded compresses src to the client and to a cache entry at the same
 // time. The first byte does not wait for the whole artifact.
-func streamCoded(w http.ResponseWriter, r *http.Request, ctx ServeContext, enc coding, key string, src io.Reader) error {
+func streamCoded(w http.ResponseWriter, r *http.Request, ctx ServeContext, enc coding, key string, src io.Reader, variant string) error {
 	h := w.Header()
-	h.Set("ETag", rawETag(ctx, enc, ""))
+	h.Set("ETag", rawETag(ctx, enc, variant))
 	h.Set("Content-Encoding", string(enc))
 	h.Del("Content-Length")
 
@@ -279,7 +292,7 @@ func serveStoredZstd(w http.ResponseWriter, r *http.Request, ctx ServeContext, v
 
 // serveCached serves a variant from the cache. A cache hit performs no work
 // and is therefore never throttled.
-func serveCached(w http.ResponseWriter, ctx ServeContext, sh *Shaper, key string, enc coding) bool {
+func serveCached(w http.ResponseWriter, ctx ServeContext, sh *Shaper, key string, enc coding, variant string) bool {
 	if sh == nil || sh.Cache == nil {
 		return false
 	}
@@ -288,7 +301,7 @@ func serveCached(w http.ResponseWriter, ctx ServeContext, sh *Shaper, key string
 		return false
 	}
 	defer f.Close()
-	w.Header().Set("ETag", rawETag(ctx, enc, ""))
+	w.Header().Set("ETag", rawETag(ctx, enc, variant))
 	w.Header().Set("Content-Encoding", string(enc))
 	// A copy error here is the client's. The headers are out, so the response is over.
 	copyBody(w, f, size)

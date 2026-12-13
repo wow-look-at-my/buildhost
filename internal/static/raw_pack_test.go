@@ -288,7 +288,7 @@ func TestStreamCodedReportsAFailureAfterTheBodyStarted(t *testing.T) {
 		rec := httptest.NewRecorder()
 		req := httptest.NewRequest(http.MethodGet, "/file", nil)
 		key := recompress.Key(ctx.Artifact.StorageKey, pack.TransformVersion, string(enc), false)
-		err := streamCoded(rec, req, ctx, enc, key, &failAfter{data: bytes.Clone(data), err: boom})
+		err := streamCoded(rec, req, ctx, enc, key, &failAfter{data: bytes.Clone(data), err: boom}, "")
 		require.ErrorIs(t, err, errBodyStarted, "%s", enc)
 		require.NotZero(t, rec.Body.Len(), "%s: the body started", enc)
 
@@ -308,7 +308,7 @@ func TestStreamCodedBeforeTheBodyLeavesNoCodingHeader(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/file", nil)
 	boom := errors.New("the blob store failed")
 
-	err := streamCoded(rec, req, ctx, codingGzip, "k", &failAfter{err: boom})
+	err := streamCoded(rec, req, ctx, codingGzip, "k", &failAfter{err: boom}, "")
 	require.ErrorIs(t, err, boom)
 	assert.NotErrorIs(t, err, errBodyStarted)
 	assert.Empty(t, rec.Header().Get("Content-Encoding"))
@@ -326,7 +326,7 @@ func TestStreamCodedSurvivesACacheThatCannotHoldTheVariant(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodGet, "/file", nil)
 
-	require.NoError(t, streamCoded(rec, req, ctx, codingGzip, "k", bytes.NewReader(data)))
+	require.NoError(t, streamCoded(rec, req, ctx, codingGzip, "k", bytes.NewReader(data), ""))
 	assert.Equal(t, "gzip", rec.Header().Get("Content-Encoding"))
 	assert.Equal(t, data, decodeGzip(t, rec.Body.Bytes()))
 	assert.Empty(t, cacheFiles(t, cache.Dir()), "the cache keeps no part of it")

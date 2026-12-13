@@ -32,6 +32,14 @@ A brotli, gzip. It generated zstd variant streams to the client while it is writ
 
 A failure after that aborts the connection, because a chunked body that ends early looks complete.
 
+## The `stripped` format
+
+`fmt=stripped` serves the binary that every package format carries: the bytes of `repackage.OpenArtifactStream`. An ELF of kind binary or library is stripped. It is never packed. Any other upload is the upload itself. The name of the format is `repackage.PayloadFormat`, and `internal/static/fmt_stripped.go` serves it.
+
+The bytes are fixed for the artifact, which the `raw` format cannot promise for an ELF. `raw` answers with the packed binary, or with the stripped one while no pack is ready. A checksum can therefore name a `stripped` download. A Homebrew formula does. See `docs/formats/brew-tap.md`.
+
+The format negotiates its coding from `Accept-Encoding` the way `raw` does, and every coding decodes to the same bytes. An upload that strip leaves alone passes the stored zstd stream through. A stripped ELF is coded on the first request and cached. Its cache entries carry their own transform tag, so they never answer a `raw` request for the same artifact. The ETag names the coding.
+
 ## Error answers
 
 A request that names nothing that exists is a 404: no release, no artifact for the platform, no stored blob, no debug symbols. A format reports that case by wrapping `errNotThere`. Every other failure to produce a download, a package that exists and fails to generate among them, is a 500. The handler logs it at error level with the project, the version, the platform, the format and the error. Every error answer carries `Cache-Control: no-store` and none of the artifact's headers, so no cache keeps it for the URL. A repackaged stream that fails before its first byte is a 500 too.

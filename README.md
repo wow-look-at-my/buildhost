@@ -113,7 +113,9 @@ volumes:
 
 **Note:** the server reads the container's memory cgroup at startup. It sets `GOMEMLIMIT` to about 90% of that, through [automemlimit](https://github.com/KimMachineGun/automemlimit). Every download and repackage path streams. A blob read is mmap-backed, and nothing buffers a whole artifact. buildhost therefore serves an artifact far larger than `mem_limit` without an OOM. Set `GOMEMLIMIT` yourself, or `AUTOMEMLIMIT=off`, to override that.
 
-**Note:** an ELF binary is stripped on download. Its symbols are served separately, at `?fmt=symbols`. `?debug=1` returns the artifact exactly as uploaded. Stripping runs in-process. It therefore needs no `strip` and no `objcopy` in the image. Anything that is not an ELF is always served byte-for-byte as uploaded.
+**Note:** an ELF binary is stripped on download. Its symbols are served separately, at `?fmt=symbols`. `?debug=1` returns the artifact exactly as uploaded. `?fmt=stripped` returns the stripped binary with fixed bytes. A checksum can name it, and a Homebrew formula downloads that. Stripping runs in-process.
+
+It therefore needs no `strip` and no `objcopy` in the image. Anything that is not an ELF is always served byte-for-byte as uploaded.
 
 A Cosmopolitan APE, a Mach-O and a script are all in that group.
 
