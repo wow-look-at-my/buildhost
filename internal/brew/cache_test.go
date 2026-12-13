@@ -53,35 +53,45 @@ func getTap(t *testing.T, h *Handler, host, path string) *httptest.ResponseRecor
 	return rec
 }
 
-// TestTarGZGenerationDeterministic pins the precondition the tar.gz digest
-// cache (and Homebrew's own checksum verification of on-demand downloads)
-func TestTarGZGenerationDeterministic(t *testing.T) {
-	t.Serial()
-	h, d, store := setupTest(t)
-	ctx := context.Background()
-	proj, rel, a := seedBrewProject(t, d, store, "myapp", "deterministic-binary-bytes")
-
-	gen := func(baseURL string) []byte {
-		t.Helper()
-		out, err := h.Gen.Generate(ctx, repackage.FormatTarGZ, *proj, *rel, *a, baseURL)
-		require.NoError(t, err)
-		data, err := io.ReadAll(out.Reader)
-		require.NoError(t, err)
-		require.NoError(t, out.Reader.Close())
-		return data
-	}
-
-	first := gen("https://alpha.example")
-	time.Sleep(1100 * time.Millisecond)
-	second := gen("https://beta.example")
-	require.Equal(t, first, second)
+// payloadDigest hashes the bytes the formula's download URL decodes to.
+func payloadDigest(t *testing.T, h *Handler, a db.Artifact) (string, int64) {
+	t.Helper()
+	rc, _, err := h.Gen.OpenPayload(context.Background(), a)
+	require.NoError(t, err)
+	defer rc.Close()
+	hsh := sha256.New()
+	size, err := io.Copy(hsh, rc)
+	require.NoError(t, err)
+	return fmt.Sprintf("%x", hsh.Sum(nil)), size
 }
 
-func TestServeFormula_CachesTarGZDigest(t *testing.T) {
+// The formula names the binary itself. An upload that strip leaves alone is
+// its own download, so the digest is the digest of the upload.
+func TestServeFormula_DigestIsTheBinaryNotAnArchive(t *testing.T) {
+	t.Serial()
+	h, d, store := setupTest(t)
+	const body = "not-an-elf-binary-bytes"
+	proj, _, a := seedBrewProject(t, d, store, "myapp", body)
+
+	req := httptest.NewRequest("GET", "/myapp.rb", nil)
+	req = req.WithContext(withProject(req.Context(), proj))
+	rec := httptest.NewRecorder()
+	h.ServeFormula(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code)
+
+	want := fmt.Sprintf("%x", sha256.Sum256([]byte(body)))
+	sum, _ := payloadDigest(t, h, *a)
+	assert.Equal(t, want, sum)
+	assert.Contains(t, rec.Body.String(), fmt.Sprintf("sha256 %q", want))
+	assert.Contains(t, rec.Body.String(), "fmt="+repackage.PayloadFormat)
+	assert.NotContains(t, rec.Body.String(), "tar.gz")
+}
+
+func TestServeFormula_CachesDigest(t *testing.T) {
 	t.Serial()
 	h, d, store := setupTest(t)
 	ctx := context.Background()
-	proj, rel, a := seedBrewProject(t, d, store, "myapp", "binary-bytes")
+	proj, _, a := seedBrewProject(t, d, store, "myapp", "binary-bytes")
 
 	fetch := func() string {
 		t.Helper()
@@ -93,22 +103,17 @@ func TestServeFormula_CachesTarGZDigest(t *testing.T) {
 		return rec.Body.String()
 	}
 
-	_, _, _, _, _, err := d.GetPackagedArtifact(ctx, a.ID, "tar.gz")
+	_, _, _, _, _, err := d.GetPackagedArtifact(ctx, a.ID, repackage.PayloadFormat)
 	require.ErrorIs(t, err, db.ErrNotFound)
 
 	body := fetch()
 
-	tgz, err := h.Gen.Generate(ctx, repackage.FormatTarGZ, *proj, *rel, *a, "https://elsewhere.example")
-	require.NoError(t, err)
-	payload, err := io.ReadAll(tgz.Reader)
-	require.NoError(t, err)
-	require.NoError(t, tgz.Reader.Close())
-	want := fmt.Sprintf("%x", sha256.Sum256(payload))
+	want, size := payloadDigest(t, h, *a)
 
-	cachedKey, cachedSize, cachedSHA, _, _, err := d.GetPackagedArtifact(ctx, a.ID, "tar.gz")
+	cachedKey, cachedSize, cachedSHA, _, _, err := d.GetPackagedArtifact(ctx, a.ID, repackage.PayloadFormat)
 	require.NoError(t, err)
 	assert.Equal(t, want, cachedSHA)
-	assert.Equal(t, int64(len(payload)), cachedSize)
+	assert.Equal(t, size, cachedSize)
 	assert.Equal(t, a.StorageKey, cachedKey)
 	assert.Contains(t, body, fmt.Sprintf("sha256 %q", want))
 
@@ -117,7 +122,7 @@ func TestServeFormula_CachesTarGZDigest(t *testing.T) {
 	meta, err := json.Marshal(map[string]string{"transform": repackage.TransformVersion})
 	require.NoError(t, err)
 	currentMeta := string(meta)
-	require.NoError(t, d.CreatePackagedArtifact(ctx, a.ID, "tar.gz", a.StorageKey, cachedSize, sentinel, "x.tar.gz", currentMeta))
+	require.NoError(t, d.CreatePackagedArtifact(ctx, a.ID, repackage.PayloadFormat, a.StorageKey, cachedSize, sentinel, "x", currentMeta))
 	assert.Contains(t, fetch(), fmt.Sprintf("sha256 %q", sentinel))
 }
 
@@ -127,14 +132,9 @@ func TestServeFormula_StaleTransformDigestRecomputed(t *testing.T) {
 	t.Serial()
 	h, d, store := setupTest(t)
 	ctx := context.Background()
-	proj, rel, a := seedBrewProject(t, d, store, "myapp", "binary-bytes")
+	proj, _, a := seedBrewProject(t, d, store, "myapp", "binary-bytes")
 
-	tgz, err := h.Gen.Generate(ctx, repackage.FormatTarGZ, *proj, *rel, *a, "https://elsewhere.example")
-	require.NoError(t, err)
-	payload, err := io.ReadAll(tgz.Reader)
-	require.NoError(t, err)
-	require.NoError(t, tgz.Reader.Close())
-	want := fmt.Sprintf("%x", sha256.Sum256(payload))
+	want, size := payloadDigest(t, h, *a)
 
 	sentinel := strings.Repeat("42", 32)
 	for name, metadata := range map[string]string{
@@ -142,7 +142,7 @@ func TestServeFormula_StaleTransformDigestRecomputed(t *testing.T) {
 		"row from a different transform":    `{"transform":"strip-something-else"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
-			require.NoError(t, d.CreatePackagedArtifact(ctx, a.ID, "tar.gz", a.StorageKey, int64(len(payload)), sentinel, "x.tar.gz", metadata))
+			require.NoError(t, d.CreatePackagedArtifact(ctx, a.ID, repackage.PayloadFormat, a.StorageKey, size, sentinel, "x", metadata))
 
 			req := httptest.NewRequest("GET", "/myapp.rb", nil)
 			req = req.WithContext(withProject(req.Context(), proj))
@@ -154,7 +154,7 @@ func TestServeFormula_StaleTransformDigestRecomputed(t *testing.T) {
 			assert.Contains(t, rec.Body.String(), fmt.Sprintf("sha256 %q", want))
 
 			// The stale row is replaced in place, stamped with the current version.
-			_, _, cachedSHA, _, metadata, err := d.GetPackagedArtifact(ctx, a.ID, "tar.gz")
+			_, _, cachedSHA, _, metadata, err := d.GetPackagedArtifact(ctx, a.ID, repackage.PayloadFormat)
 			require.NoError(t, err)
 			assert.Equal(t, want, cachedSHA)
 			assert.Contains(t, metadata, repackage.TransformVersion)

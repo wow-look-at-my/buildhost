@@ -5,7 +5,7 @@
 # Location, so the followed redirect needs no header.
 require "uri"
 unless defined?(BuildhostCurlDownloadStrategy)
-  class BuildhostCurlDownloadStrategy < CurlDownloadStrategy
+  class BuildhostCurlDownloadStrategy < CompressedCurlDownloadStrategy
     def initialize(url, name, version, **meta)
       @buildhost_tap = BuildhostCurlDownloadStrategy.tap_url(url)
       @buildhost_authorization = BuildhostCurlDownloadStrategy.authorization(@buildhost_tap)

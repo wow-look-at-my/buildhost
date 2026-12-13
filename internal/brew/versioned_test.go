@@ -79,7 +79,7 @@ func TestTap_BuildDigestsLatestReleaseOnly(t *testing.T) {
 	require.NoError(t, err)
 	require.NotEmpty(t, artifacts)
 	for _, a := range artifacts {
-		_, _, _, _, _, err := d.GetPackagedArtifact(ctx, a.ID, a.CacheFormat(string(repackage.FormatTarGZ)))
+		_, _, _, _, _, err := d.GetPackagedArtifact(ctx, a.ID, a.CacheFormat(repackage.PayloadFormat))
 		assert.ErrorIs(t, err, db.ErrNotFound, "a past release must not be hashed by a tap build")
 	}
 }
