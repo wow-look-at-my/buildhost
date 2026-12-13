@@ -1,6 +1,7 @@
-# Loads the private download strategy against a stand-in CurlDownloadStrategy
-# and prints the headers it sends, or the error its fetch raises.
-# Usage: ruby brew-strategy-driver.rb <strategy.rb> <download url>
+# Loads the download strategies against a stand-in CurlDownloadStrategy.
+# Mode "private" prints the headers the private strategy sends, or the error
+# its fetch raises. Mode "curl" prints the curl arguments of a download.
+# Usage: ruby brew-strategy-driver.rb <mode> <download strategy.rb> <private strategy.rb> <download url>
 
 class CurlDownloadStrategy
   attr_reader :url, :meta
@@ -13,11 +14,28 @@ class CurlDownloadStrategy
   def fetch(timeout: nil)
     "fetched"
   end
+
+  # The real method runs curl. This one returns what it would run.
+  def curl(*args, **_options)
+    args
+  end
 end
 
-load ARGV[0]
+mode, download_strategy, private_strategy, url = ARGV
+load download_strategy
+load private_strategy
 
-strategy = BuildhostCurlDownloadStrategy.new(ARGV[1], "myapp", "1.0.0")
+if mode == "curl"
+  [CompressedCurlDownloadStrategy, BuildhostCurlDownloadStrategy].each do |klass|
+    strategy = klass.new(url, "myapp", "1.0.0")
+    puts "#{klass}=#{strategy.curl("--location", "--output", "out", url).join(" ")}"
+    resumed = strategy.curl("--continue-at", "-", "--dump-header", "-", "--output", "out", url)
+    puts "#{klass} resumed=#{resumed.join(" ")}"
+  end
+  exit
+end
+
+strategy = BuildhostCurlDownloadStrategy.new(url, "myapp", "1.0.0")
 begin
   strategy.fetch
   Array(strategy.meta[:headers]).each { |h| puts "header=#{h}" }

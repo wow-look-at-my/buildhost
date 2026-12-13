@@ -132,41 +132,54 @@ func (g *Generator) generate(ctx context.Context, format Format, project db.Proj
 	return out, nil
 }
 
-// OpenArtifactStream opens an artifact's bytes as a stream for repackaging. When
-// stripping is available and the artifact is a binary/library it returns the stripped
-// stream and the stripped size. Otherwise the raw stored stream and its size. Reader and
-// size always agree, so a tar/ar/npm header written from the size matches the body. The
-// caller MUST Close the returned reader.
+// OpenArtifactStream opens an artifact's bytes as a stream for repackaging.
+// When stripping is available and the artifact is a binary/library it returns
+// the stripped stream and the stripped size.
 func OpenArtifactStream(ctx context.Context, store storage.Storage, artifact db.Artifact, tmpDir string) (io.ReadCloser, int64, error) {
+	rc, size, _, err := OpenArtifactPayload(ctx, store, artifact, tmpDir)
+	return rc, size, err
+}
+
+// PayloadFormat names the download that serves the bytes of OpenArtifactStream with no archive around them.
+const PayloadFormat = "stripped"
+
+// OpenArtifactPayload is OpenArtifactStream. It also reports whether the stream
+// is the stripped binary. False means the stream is the upload itself.
+func OpenArtifactPayload(ctx context.Context, store storage.Storage, artifact db.Artifact, tmpDir string) (io.ReadCloser, int64, bool, error) {
 	rc, size, err := store.Get(ctx, artifact.StorageKey)
 	if err != nil {
-		return nil, 0, err
+		return nil, 0, false, err
 	}
 	if (artifact.Kind == db.KindBinary || artifact.Kind == db.KindLibrary) && strip.Available() {
 		elf := strip.LooksELF(rc)
 		rc.Close()
 		rc, size, err = store.Get(ctx, artifact.StorageKey)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, false, err
 		}
 		if !elf {
 			strip.LogSkipped(ctx, artifact.StorageKey, strip.ErrNotELF)
-			return rc, size, nil
+			return rc, size, false, nil
 		}
 
 		sr, ssize, serr := strip.StripReader(rc, tmpDir)
 		rc.Close()
 		if serr == nil {
-			return sr, ssize, nil
+			return sr, ssize, true, nil
 		}
 		// Stripping failed on something that looked like an ELF.
 		strip.LogSkipped(ctx, artifact.StorageKey, serr)
 		rc, size, err = store.Get(ctx, artifact.StorageKey)
 		if err != nil {
-			return nil, 0, err
+			return nil, 0, false, err
 		}
 	}
-	return rc, size, nil
+	return rc, size, false, nil
+}
+
+// OpenPayload opens the bytes PayloadFormat serves for artifact.
+func (g *Generator) OpenPayload(ctx context.Context, artifact db.Artifact) (io.ReadCloser, int64, error) {
+	return OpenArtifactStream(ctx, g.store, artifact, g.tmpDir)
 }
 
 func (g *Generator) Supports(format Format) bool {

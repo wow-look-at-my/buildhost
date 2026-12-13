@@ -9,7 +9,7 @@ Status: **Implemented** -- keep-N per `(project, git branch)` + abandoned-upload
 > artifact on every request and never stores them. In production
 > `packaged_artifacts` holds the synthesized-OCI blobs (`oci-base-layer`,
 > `oci-layer`, `oci-config`), which do not grow per download and are entangled
-> with by-digest OCI pulls, plus per-artifact `format="tar.gz"` **digest** rows
+> with by-digest OCI pulls, plus per-artifact `format="stripped"` **digest** rows
 > written lazily by the brew formula path and `format="deb"` **digest** rows
 > written lazily by the APT index path (sha256 caches only: `storage_key`
 > records the source artifact blob, no tar.gz/deb blob is stored, and the rows
