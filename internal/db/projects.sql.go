@@ -54,7 +54,7 @@ func (q *Queries) DeleteProjectAlias(ctx context.Context, name string) error {
 }
 
 const getProjectByAlias = `-- name: GetProjectByAlias :one
-SELECT p.id, p.name, p.description, p.homepage, p.license, p.is_private, p.versioning, p.github_repo, p.github_owner_id, p.github_repo_id, p.default_branch, p.create_service, p.apt_depends, p.depends, p.service_args, p.created_at, p.updated_at
+SELECT p.id, p.name, p.description, p.homepage, p.license, p.is_private, p.versioning, p.github_repo, p.github_owner_id, p.github_repo_id, p.default_branch, p.create_service, p.apt_depends, p.depends, p.service_args, p.install_args, p.remove_args, p.created_at, p.updated_at
 FROM projects p JOIN project_aliases a ON a.project_id = p.id
 WHERE a.name = ?
 `
@@ -78,6 +78,8 @@ func (q *Queries) GetProjectByAlias(ctx context.Context, name string) (Project, 
 		&i.AptDepends,
 		&i.Depends,
 		&i.ServiceArgs,
+		&i.InstallArgs,
+		&i.RemoveArgs,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -85,7 +87,7 @@ func (q *Queries) GetProjectByAlias(ctx context.Context, name string) (Project, 
 }
 
 const getProjectByName = `-- name: GetProjectByName :one
-SELECT id, name, description, homepage, license, is_private, versioning, github_repo, github_owner_id, github_repo_id, default_branch, create_service, apt_depends, depends, service_args, created_at, updated_at
+SELECT id, name, description, homepage, license, is_private, versioning, github_repo, github_owner_id, github_repo_id, default_branch, create_service, apt_depends, depends, service_args, install_args, remove_args, created_at, updated_at
 FROM projects WHERE name = ?
 `
 
@@ -108,6 +110,8 @@ func (q *Queries) GetProjectByName(ctx context.Context, name string) (Project, e
 		&i.AptDepends,
 		&i.Depends,
 		&i.ServiceArgs,
+		&i.InstallArgs,
+		&i.RemoveArgs,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -194,7 +198,7 @@ func (q *Queries) ListAllProjectAliases(ctx context.Context) ([]ListAllProjectAl
 }
 
 const listAllProjects = `-- name: ListAllProjects :many
-SELECT id, name, description, homepage, license, is_private, versioning, github_repo, github_owner_id, github_repo_id, default_branch, create_service, apt_depends, depends, service_args, created_at, updated_at
+SELECT id, name, description, homepage, license, is_private, versioning, github_repo, github_owner_id, github_repo_id, default_branch, create_service, apt_depends, depends, service_args, install_args, remove_args, created_at, updated_at
 FROM projects ORDER BY name
 `
 
@@ -223,6 +227,8 @@ func (q *Queries) ListAllProjects(ctx context.Context) ([]Project, error) {
 			&i.AptDepends,
 			&i.Depends,
 			&i.ServiceArgs,
+			&i.InstallArgs,
+			&i.RemoveArgs,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -297,7 +303,7 @@ func (q *Queries) ListProjectAliases(ctx context.Context, projectID int64) ([]st
 }
 
 const listProjectsByGitHubRepoID = `-- name: ListProjectsByGitHubRepoID :many
-SELECT id, name, description, homepage, license, is_private, versioning, github_repo, github_owner_id, github_repo_id, default_branch, create_service, apt_depends, depends, service_args, created_at, updated_at
+SELECT id, name, description, homepage, license, is_private, versioning, github_repo, github_owner_id, github_repo_id, default_branch, create_service, apt_depends, depends, service_args, install_args, remove_args, created_at, updated_at
 FROM projects WHERE github_repo_id = ? AND github_repo_id != '' ORDER BY name
 `
 
@@ -326,6 +332,8 @@ func (q *Queries) ListProjectsByGitHubRepoID(ctx context.Context, githubRepoID s
 			&i.AptDepends,
 			&i.Depends,
 			&i.ServiceArgs,
+			&i.InstallArgs,
+			&i.RemoveArgs,
 			&i.CreatedAt,
 			&i.UpdatedAt,
 		); err != nil {
@@ -628,13 +636,41 @@ func (q *Queries) SetProjectGitHubRepo(ctx context.Context, arg SetProjectGitHub
 	return err
 }
 
+const setProjectInstallArgs = `-- name: SetProjectInstallArgs :exec
+UPDATE projects SET install_args = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
+`
+
+type SetProjectInstallArgsParams struct {
+	InstallArgs ArgList `json:"install_args"`
+	ID          int64   `json:"id"`
+}
+
+func (q *Queries) SetProjectInstallArgs(ctx context.Context, arg SetProjectInstallArgsParams) error {
+	_, err := q.db.ExecContext(ctx, setProjectInstallArgs, arg.InstallArgs, arg.ID)
+	return err
+}
+
+const setProjectRemoveArgs = `-- name: SetProjectRemoveArgs :exec
+UPDATE projects SET remove_args = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
+`
+
+type SetProjectRemoveArgsParams struct {
+	RemoveArgs ArgList `json:"remove_args"`
+	ID         int64   `json:"id"`
+}
+
+func (q *Queries) SetProjectRemoveArgs(ctx context.Context, arg SetProjectRemoveArgsParams) error {
+	_, err := q.db.ExecContext(ctx, setProjectRemoveArgs, arg.RemoveArgs, arg.ID)
+	return err
+}
+
 const setProjectServiceArgs = `-- name: SetProjectServiceArgs :exec
 UPDATE projects SET service_args = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
 `
 
 type SetProjectServiceArgsParams struct {
-	ServiceArgs ServiceArgs `json:"service_args"`
-	ID          int64       `json:"id"`
+	ServiceArgs ArgList `json:"service_args"`
+	ID          int64   `json:"id"`
 }
 
 func (q *Queries) SetProjectServiceArgs(ctx context.Context, arg SetProjectServiceArgsParams) error {
