@@ -79,6 +79,29 @@ inputs:
       /api/v1/projects/{project} and "service_args": [].
     required: false
     default: ''
+  install_args:
+    description: >-
+      The arguments the generated deb's postinst runs the binary with, as
+      root, at install, one per line (e.g. 'server', 'shield', '--system').
+      A failure prints one line and does not fail the install. The brew
+      formula ignores them, because a brew install never runs as root. The
+      server refuses an argument with a control character, and the step
+      fails. Empty (the default) sends nothing and leaves the stored list
+      untouched. Clear it with PATCH /api/v1/projects/{project} and
+      "install_args": [].
+    required: false
+    default: ''
+  remove_args:
+    description: >-
+      The arguments the generated deb's prerm runs the binary with, as root,
+      when the package is removed, one per line. A failure prints one line
+      and does not fail the removal. The brew formula ignores them. The
+      server refuses an argument with a control character, and the step
+      fails. Empty (the default) sends nothing and leaves the stored list
+      untouched. Clear it with PATCH /api/v1/projects/{project} and
+      "remove_args": [].
+    required: false
+    default: ''
 
 outputs:
   response:

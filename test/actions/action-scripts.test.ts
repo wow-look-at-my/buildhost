@@ -101,6 +101,8 @@ const sampleInputs: Record<string, string> = {
 	apt_depends: 'bubblewrap | docker.io',
 	depends: 'ascii-timeline',
 	service_args: 'serve',
+	install_args: 'server\nshield\n--system',
+	remove_args: 'server\nshield\n--remove',
 	default_branch: '',
 	deployment_environment: '',
 	deployment_ref: '',

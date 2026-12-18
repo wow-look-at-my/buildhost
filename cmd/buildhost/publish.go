@@ -44,6 +44,8 @@ func init() {
 	publishCmd.Flags().String("apt-depends", "", `Debian Depends for the project's deb, e.g. "bubblewrap | docker.io". An empty value clears it. An absent flag leaves it untouched`)
 	publishCmd.Flags().StringSlice("depends", nil, `Buildhost projects the project's packages depend on, comma-separated or repeated, e.g. "ascii-timeline". apt and brew install them too. An empty value clears it. An absent flag leaves it untouched`)
 	publishCmd.Flags().StringArray("service-arg", nil, `An argument the project's service starts the binary with. Repeat it once per argument, in order. An empty value clears the list. An absent flag leaves it untouched`)
+	publishCmd.Flags().StringArray("install-arg", nil, `An argument the deb's postinst runs the binary with, as root, at install. Repeat it once per argument, in order. An empty value clears the list. An absent flag leaves it untouched`)
+	publishCmd.Flags().StringArray("remove-arg", nil, `An argument the deb's prerm runs the binary with, as root, at removal. Repeat it once per argument, in order. An empty value clears the list. An absent flag leaves it untouched`)
 	publishCmd.Flags().String("manifest", "", "Path to release manifest (TOML)")
 	publishCmd.Flags().Bool("draft", false, "Upload without publishing: the release stays out of latest/branch resolution and every package manager, downloadable only by its exact version")
 	addChunkSizeFlag(publishCmd)
@@ -63,8 +65,12 @@ type manifest struct {
 	// Depends is sent only when the manifest names it.
 	Depends *[]string `toml:"depends"`
 	// ServiceArgs is sent only when the manifest names it.
-	ServiceArgs *[]string          `toml:"service_args"`
-	Artifacts   []manifestArtifact `toml:"artifact"`
+	ServiceArgs *[]string `toml:"service_args"`
+	// InstallArgs is sent only when the manifest names it.
+	InstallArgs *[]string `toml:"install_args"`
+	// RemoveArgs is sent only when the manifest names it.
+	RemoveArgs *[]string          `toml:"remove_args"`
+	Artifacts  []manifestArtifact `toml:"artifact"`
 }
 
 type manifestArtifact struct {
@@ -116,8 +122,16 @@ func publishSingle(cmd *cobra.Command) error {
 		// An empty flag clears the list, so it must send [] rather than null.
 		release["depends"] = append([]string{}, deps...)
 	}
-	if cmd.Flags().Changed("service-arg") {
-		values, _ := cmd.Flags().GetStringArray("service-arg")
+	argFlags := []struct{ flag, field string }{
+		{"service-arg", "service_args"},
+		{"install-arg", "install_args"},
+		{"remove-arg", "remove_args"},
+	}
+	for _, f := range argFlags {
+		if !cmd.Flags().Changed(f.flag) {
+			continue
+		}
+		values, _ := cmd.Flags().GetStringArray(f.flag)
 		// An empty value is dropped, so a lone empty flag sends [] and clears the list.
 		args := []string{}
 		for _, v := range values {
@@ -125,7 +139,7 @@ func publishSingle(cmd *cobra.Command) error {
 				args = append(args, v)
 			}
 		}
-		release["service_args"] = args
+		release[f.field] = args
 	}
 	releaseBody, _ := json.Marshal(release)
 	resp, err := doRequest("POST", serverURL+"/api/v1/projects/"+project+"/releases", token, bytes.NewReader(releaseBody))
@@ -210,6 +224,12 @@ func publishFromManifest(cmd *cobra.Command, path string) error {
 	}
 	if m.ServiceArgs != nil {
 		release["service_args"] = *m.ServiceArgs
+	}
+	if m.InstallArgs != nil {
+		release["install_args"] = *m.InstallArgs
+	}
+	if m.RemoveArgs != nil {
+		release["remove_args"] = *m.RemoveArgs
 	}
 	releaseBody, _ := json.Marshal(release)
 	resp, err := doRequest("POST", m.Server+"/api/v1/projects/"+m.Project+"/releases", m.Token, bytes.NewReader(releaseBody))

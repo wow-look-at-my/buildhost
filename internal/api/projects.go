@@ -104,6 +104,8 @@ type updateProjectRequest struct {
 	AptDepends    *string   `json:"apt_depends"`
 	Depends       *[]string `json:"depends"`
 	ServiceArgs   *[]string `json:"service_args"`
+	InstallArgs   *[]string `json:"install_args"`
+	RemoveArgs    *[]string `json:"remove_args"`
 	// Versioning is decoded only to refuse it.
 	Versioning json.RawMessage `json:"versioning"`
 }
@@ -131,14 +133,15 @@ func (h *Handler) UpdateProjectSettings(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 	}
-	if !validServiceArgs(w, req.ServiceArgs) {
+	lists := argLists{Service: req.ServiceArgs, Install: req.InstallArgs, Remove: req.RemoveArgs}
+	if !validArgLists(w, lists) {
 		return
 	}
 
 	if !h.applyDepends(w, r, project, req.Depends) {
 		return
 	}
-	if !h.applyServiceArgs(w, r, project, req.ServiceArgs) {
+	if !h.applyArgLists(w, r, project, lists) {
 		return
 	}
 	if req.AptDepends != nil && *req.AptDepends != project.AptDepends {

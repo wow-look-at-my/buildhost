@@ -69,6 +69,29 @@ inputs:
       this publish creates a release for.
     required: false
     default: ''
+  install_args:
+    description: >-
+      The arguments the generated deb's postinst runs the binary with, as
+      root, at install, one per line (e.g. 'server', 'shield', '--system').
+      A failure prints one line and does not fail the install. The brew
+      formula ignores them, because a brew install never runs as root. The
+      server refuses an argument with a control character, and the publish
+      fails. Empty (the default) sends nothing and leaves the stored list
+      untouched. Applies to every project this publish creates a release
+      for.
+    required: false
+    default: ''
+  remove_args:
+    description: >-
+      The arguments the generated deb's prerm runs the binary with, as root,
+      when the package is removed, one per line. A failure prints one line
+      and does not fail the removal. The brew formula ignores them. The
+      server refuses an argument with a control character, and the publish
+      fails. Empty (the default) sends nothing and leaves the stored list
+      untouched. Applies to every project this publish creates a release
+      for.
+    required: false
+    default: ''
   default_branch:
     description: >-
       The repo's default branch (e.g. 'main'). When set, the apex "latest"
