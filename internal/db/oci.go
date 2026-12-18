@@ -74,6 +74,8 @@ func (d *DB) ListOCIBlobOwners(ctx context.Context, storageKey string) ([]OCIBlo
 				AptDepends:    r.AptDepends,
 				Depends:       r.Depends,
 				ServiceArgs:   r.ServiceArgs,
+				InstallArgs:   r.InstallArgs,
+				RemoveArgs:    r.RemoveArgs,
 				CreatedAt:     r.CreatedAt,
 				UpdatedAt:     r.UpdatedAt,
 			},

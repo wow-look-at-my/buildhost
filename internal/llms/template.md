@@ -174,6 +174,10 @@ A `create_service` project's generated deb also ships a systemd user unit at `/u
 
 The unit runs `/usr/bin/<pkg>` with the project's `service_args`, for example `["serve"]`. Each argument is one quoted word on the `ExecStart` line.
 
+A project can also set `install_args` and `remove_args`, for example `["server", "shield", "--system"]`. The generated deb of a binary then runs `/usr/bin/<pkg>` with them as root: `install_args` from its postinst at install, `remove_args` from its prerm at removal. Set them with the `install_args`. And `remove_args` inputs of the publish actions, one argument per line, or in the release-create body. An absent field leaves the stored list untouched, and `[]` clears it. A hook that fails prints one line and does not fail apt.
+
+A brew install never runs as root, so the formula ignores both lists.
+
 A pre-built `.deb` artifact uploaded as `kind=archive` is served byte-same. Nothing is ever injected into it.
 
 A project can declare its runtime prerequisites as `apt_depends`, in Debian relationship syntax, for example `"bubblewrap | docker.io"`. The generated deb and the Packages entry then carry a `Depends:` line, so `apt-get install` pulls them in. Send the string on release-create (`"apt_depends": "..."`), or on `PATCH __BASE_URL__/api/v1/projects/{project}`. An absent field leaves the stored value untouched. An empty string clears it. A value that is not Debian relationship syntax returns 400 and changes nothing.

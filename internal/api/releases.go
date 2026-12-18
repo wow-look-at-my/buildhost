@@ -41,8 +41,12 @@ type createReleaseRequest struct {
 	Depends *[]string `json:"depends"`
 	// ServiceArgs are the arguments the project's service runs its binary with. Absent leaves them untouched, and [] clears them.
 	ServiceArgs *[]string `json:"service_args"`
-	Notes       string    `json:"notes"`
-	OciUser     string    `json:"oci_user"`
+	// InstallArgs are the arguments the deb's postinst runs the binary with, as root. Absent leaves them untouched, and [] clears them.
+	InstallArgs *[]string `json:"install_args"`
+	// RemoveArgs are the arguments the deb's prerm runs the binary with, as root. Absent leaves them untouched, and [] clears them.
+	RemoveArgs *[]string `json:"remove_args"`
+	Notes      string    `json:"notes"`
+	OciUser    string    `json:"oci_user"`
 	// Draft keeps the release out of the project's public release stream: it
 	Draft bool `json:"draft"`
 }
@@ -123,7 +127,8 @@ func (h *Handler) CreateRelease(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if !validServiceArgs(w, req.ServiceArgs) {
+	lists := argLists{Service: req.ServiceArgs, Install: req.InstallArgs, Remove: req.RemoveArgs}
+	if !validArgLists(w, lists) {
 		return
 	}
 
@@ -131,7 +136,7 @@ func (h *Handler) CreateRelease(w http.ResponseWriter, r *http.Request) {
 	if !h.applyDepends(w, r, project, req.Depends) {
 		return
 	}
-	if !h.applyServiceArgs(w, r, project, req.ServiceArgs) {
+	if !h.applyArgLists(w, r, project, lists) {
 		return
 	}
 	if req.AptDepends != nil && *req.AptDepends != project.AptDepends {
