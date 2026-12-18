@@ -16,6 +16,12 @@ The optional `depends` list names the buildhost projects the project's packages 
 
 The optional `service_args` list holds the arguments the `create_service` service starts the binary with, for example `["serve", "--config", "/etc/app.xml"]`. It follows the same rules on both routes: an absent field is untouched, and `[]` clears it. An argument that is empty, not UTF-8 or holds a control character is a 400 that writes nothing. So is a list longer than `db.MaxServiceArgs`. The response's `service_args` field is always an array.
 
+The optional `install_args` and `remove_args` lists follow the same rules. A refusal names the field. When a list is set and the artifact is a binary, the generated deb runs `/usr/bin/<pkg>` with it as root. This covers `install_args` from the postinst on `configure`, `remove_args` from the prerm on `remove`. For example, `"install_args": ["server", "shield", "--system"]`. A hook that fails prints one line to stderr and does not fail dpkg.
+
+Homebrew never installs as root, so the formula ignores both lists.
+
+The response's `install_args` and `remove_args` fields are always arrays.
+
 The setting is packaging-format-AGNOSTIC. It says "this project runs as a background service". Each format materializes it in its own way. brew emits a `service do` block. `fmt=deb` emits an auto-enabled systemd user unit. raw, zip, npm and OCI only store it.
 
 ## Release lookup
