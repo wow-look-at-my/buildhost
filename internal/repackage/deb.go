@@ -65,11 +65,19 @@ func (d *Deb) Repackage(ctx context.Context, input Input) (*Output, error) {
 		Data: []byte(controlContent),
 		Mode: 0o644,
 	}}
-	if withService {
-		controlEntries = append(controlEntries,
-			tarEntry{Name: "./postinst", Data: []byte(debPostinst(pkgName)), Mode: 0o755},
-			tarEntry{Name: "./prerm", Data: []byte(debPrerm(pkgName)), Mode: 0o755},
-		)
+	var installArgs, removeArgs []string
+	if input.Artifact.Kind == db.KindBinary {
+		installArgs, removeArgs = input.Project.InstallArgs, input.Project.RemoveArgs
+	}
+	postinst, prerm, err := debMaintainerScripts(pkgName, withService, installArgs, removeArgs)
+	if err != nil {
+		return nil, fmt.Errorf("project %s: %w", input.Project.Name, err)
+	}
+	if postinst != "" {
+		controlEntries = append(controlEntries, tarEntry{Name: "./postinst", Data: []byte(postinst), Mode: 0o755})
+	}
+	if prerm != "" {
+		controlEntries = append(controlEntries, tarEntry{Name: "./prerm", Data: []byte(prerm), Mode: 0o755})
 	}
 	controlTar, err := buildTarGZ(controlEntries)
 	if err != nil {
@@ -392,17 +400,6 @@ func writeArPad(w io.Writer, size int64) error {
 	return err
 }
 
-// debPostinst is the maintainer script that sets the create_service unit up
-// automatically at install.
-func debPostinst(pkgName string) string {
-	return fmt.Sprintf(debPostinstSh, pkgName, pkgName)
-}
-
-// debPrerm undoes the postinst enablement when the package is removed.
-func debPrerm(pkgName string) string {
-	return fmt.Sprintf(debPrermSh, pkgName)
-}
-
 func debArch(a db.Arch) string {
 	switch a {
 	case db.ArchAMD64:
@@ -472,9 +469,3 @@ func debTarHeader(e tarEntry) *tar.Header {
 
 //go:embed deb-service-unit.toml
 var debServiceUnitToml string
-
-//go:embed deb-postinst.sh
-var debPostinstSh string
-
-//go:embed deb-prerm.sh
-var debPrermSh string

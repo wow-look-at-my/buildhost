@@ -1,7 +1,9 @@
 # What `apt-get install` gets from a generated APT repository. The cases are a
 # plain project, a slash-namespaced one whose Debian package name folds '/' to
 # '-', and an APE. The APE's package must ship a launcher instead of a bare
-# root-owned binary.
+# root-owned binary. Projects with install_args. It remove_args prove that dpkg
+# runs the binary as root from the maintainer scripts, and that a failed hook
+# does not fail the install.
 #
 # Setup publishes and installs; the tests only ask questions about what landed.
 # The apt client is a container the workflow builds and starts (APTBOX). The
@@ -123,6 +125,22 @@ shared:
 			box sh -c "echo 'resolve = apt.localhost:80:$GW' > /root/.curlrc \
 				&& curl -fsSL http://apt.localhost/buildhost-apt-e2e-app/install.sh | sh \
 				&& DEBIAN_FRONTEND=noninteractive apt-get install -y buildhost-apt-e2e-app"
+
+			# A project with install_args and remove_args. The fixture records the
+			# arguments and the uid each maintainer script ran it with. The
+			# hookfail project's hook exits 3, and its install must still succeed.
+			{
+				printf '%s\n' '#!/bin/sh'
+				printf '%s\n' 'printf "%s\n" "$(id -u)" "$@" > "/var/tmp/buildhost-apt-e2e-hook.$1"'
+				printf '%s\n' 'if [ "$1" = fail ]; then exit 3; fi'
+			} > "$WORK/hook-fixture"
+			chmod +x "$WORK/hook-fixture"
+			publish buildhost-apt-e2e-hook '"install_args":["install","it'"'"'s a word"],"remove_args":["remove"]' "$WORK/hook-fixture" >/dev/null
+			install buildhost-apt-e2e-hook buildhost-apt-e2e-hook
+			box sh -c "DEBIAN_FRONTEND=noninteractive apt-get remove -y buildhost-apt-e2e-hook"
+			publish buildhost-apt-e2e-hookfail '"install_args":["fail"]' "$WORK/hook-fixture" >/dev/null
+			install buildhost-apt-e2e-hookfail buildhost-apt-e2e-hookfail > "$WORK/hookfail.out" 2>&1 \
+				|| { cat "$WORK/hookfail.out" >&2; exit 1; }
 
 			# A public app that depends on a PRIVATE project. Without a token, and with a bad
 			# one, its install.sh must fail. With a read token it must install both packages.
@@ -260,6 +278,34 @@ tests:
 	  outputs:
 		stdout:
 			- "unit-enabled"
+
+	- desc: install_args and remove_args run the binary as root from the maintainer scripts
+	  cmd: |
+		set -eu
+		. {shared.env}
+		printf '%s\n' 0 install "it's a word" > "$WORK/hook-install.want"
+		printf '%s\n' 0 remove > "$WORK/hook-remove.want"
+		docker exec "$APTBOX" cat /var/tmp/buildhost-apt-e2e-hook.install > "$WORK/hook-install.got"
+		docker exec "$APTBOX" cat /var/tmp/buildhost-apt-e2e-hook.remove > "$WORK/hook-remove.got"
+		diff "$WORK/hook-install.want" "$WORK/hook-install.got"
+		diff "$WORK/hook-remove.want" "$WORK/hook-remove.got"
+		if docker exec "$APTBOX" sh -c "dpkg-query -W -f='\${Status}\n' buildhost-apt-e2e-hook 2>/dev/null | grep -q 'install ok installed'"; then
+			echo "the package is still installed after apt-get remove" >&2; exit 1
+		fi
+		echo "hooks-ran"
+	  outputs:
+		stdout:
+			- "hooks-ran"
+
+	- desc: a failed install hook prints one line and the package still installs
+	  cmd: |
+		set -eu
+		. {shared.env}
+		docker exec "$APTBOX" sh -c "dpkg-query -W -f='\${Status}\n' buildhost-apt-e2e-hookfail | grep -q 'install ok installed'"
+		grep -o 'buildhost-apt-e2e-hookfail postinst: /usr/bin/buildhost-apt-e2e-hookfail fail failed with exit status 3; dpkg goes on' "$WORK/hookfail.out"
+	  outputs:
+		stdout:
+			- "buildhost-apt-e2e-hookfail postinst: /usr/bin/buildhost-apt-e2e-hookfail fail failed with exit status 3; dpkg goes on"
 
 	# dpkg rejects a '/' in a package name, so the fold is what makes apt
 	# usable for a namespaced project at all.

@@ -14,6 +14,8 @@ CREATE TABLE projects (
     apt_depends TEXT NOT NULL DEFAULT '',
     depends     TEXT NOT NULL DEFAULT '',
     service_args TEXT NOT NULL DEFAULT '[]',
+    install_args TEXT NOT NULL DEFAULT '[]',
+    remove_args TEXT NOT NULL DEFAULT '[]',
     created_at  DATETIME NOT NULL DEFAULT (datetime('now')),
     updated_at  DATETIME NOT NULL DEFAULT (datetime('now'))
 );
