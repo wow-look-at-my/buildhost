@@ -1,7 +1,9 @@
 # What `apt-get install` gets from a generated APT repository. The cases are a
 # plain project, a slash-namespaced one whose Debian package name folds '/' to
 # '-', and an APE. The APE's package must ship a launcher instead of a bare
-# root-owned binary.
+# root-owned binary. Projects with install_args. It remove_args prove that dpkg
+# runs the binary as root from the maintainer scripts, and that a failed hook
+# does not fail the install.
 #
 # Setup publishes and installs; the tests only ask questions about what landed.
 # The apt client is a container the workflow builds and starts (APTBOX). The
