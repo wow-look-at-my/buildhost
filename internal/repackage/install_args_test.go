@@ -29,8 +29,8 @@ var gmuxServicePostinst string
 //go:embed testdata/gmux-service-prerm.sh
 var gmuxServicePrerm string
 
-// debControl builds the deb of input and returns the entries of its control member.
-func debControl(t *testing.T, input Input) map[string]string {
+// debControlEntries builds the deb of input and returns the entries of its control member.
+func debControlEntries(t *testing.T, input Input) map[string]string {
 	t.Helper()
 	output, err := (&Deb{}).Repackage(context.Background(), input)
 	require.NoError(t, err)
@@ -50,7 +50,7 @@ func gmuxInput() Input {
 
 func TestDebRepackage_InstallRemoveArgsScripts(t *testing.T) {
 	t.Serial()
-	control := debControl(t, gmuxInput())
+	control := debControlEntries(t, gmuxInput())
 	assert.Equal(t, gmuxPostinst, control["./postinst"])
 	assert.Equal(t, gmuxPrerm, control["./prerm"])
 }
@@ -60,12 +60,14 @@ func TestDebRepackage_InstallArgsWithService(t *testing.T) {
 	t.Serial()
 	input := gmuxInput()
 	input.Project.CreateService = true
-	control := debControl(t, input)
+	control := debControlEntries(t, input)
 	assert.Equal(t, gmuxPostinst+gmuxServicePostinst, control["./postinst"])
 	assert.Equal(t, debScriptHeader+gmuxServicePrerm+strings.TrimPrefix(gmuxPrerm, debScriptHeader), control["./prerm"])
 
+	input = gmuxInput()
+	input.Project.CreateService = true
 	input.Project.InstallArgs, input.Project.RemoveArgs = nil, nil
-	control = debControl(t, input)
+	control = debControlEntries(t, input)
 	assert.Equal(t, debScriptHeader+gmuxServicePostinst, control["./postinst"], "a service alone keeps its scripts")
 	assert.Equal(t, debScriptHeader+gmuxServicePrerm, control["./prerm"], "a service alone keeps its scripts")
 }
@@ -74,7 +76,7 @@ func TestDebRepackage_OnlyInstallArgsShipsNoPrerm(t *testing.T) {
 	t.Serial()
 	input := gmuxInput()
 	input.Project.RemoveArgs = nil
-	control := debControl(t, input)
+	control := debControlEntries(t, input)
 	assert.Equal(t, gmuxPostinst, control["./postinst"])
 	_, ok := control["./prerm"]
 	assert.False(t, ok, "got: %v", keysOf(control))
@@ -82,7 +84,7 @@ func TestDebRepackage_OnlyInstallArgsShipsNoPrerm(t *testing.T) {
 
 func TestDebRepackage_NoArgsNoMaintainerScripts(t *testing.T) {
 	t.Serial()
-	control := debControl(t, makeInput())
+	control := debControlEntries(t, makeInput())
 	assert.Equal(t, []string{"./control"}, keysOf(control))
 }
 
@@ -91,7 +93,7 @@ func TestDebRepackage_InstallArgsNonBinaryKind(t *testing.T) {
 	t.Serial()
 	input := gmuxInput()
 	input.Artifact.Kind = db.KindArchive
-	control := debControl(t, input)
+	control := debControlEntries(t, input)
 	assert.Equal(t, []string{"./control"}, keysOf(control))
 }
 

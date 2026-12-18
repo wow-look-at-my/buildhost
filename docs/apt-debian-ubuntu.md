@@ -86,6 +86,12 @@ A `create_service` project's generated deb ships a systemd user unit at `/usr/li
 
 The package sets it up at install. Its postinst runs `systemctl --global enable`. The service therefore starts at every user's next graphical login. The postinst also makes a best-effort immediate start, for the installing sudo user's live session. A removal of the package disables it again.
 
+## Install and remove hooks (install_args, remove_args)
+
+A project can name arguments that the generated deb runs its binary with, as root. The postinst runs `/usr/bin/<pkg>` with `install_args` on `configure`. The prerm runs it with `remove_args` on `remove`. Set them with the `install_args` and `remove_args` inputs of the publish actions, one argument per line. An empty input leaves the stored list untouched, and `PATCH /api/v1/projects/{project}` with `[]` clears it. A hook that fails prints one line and does not fail the install or the removal.
+
+A project with `create_service` gets one postinst and one prerm that do both jobs. Homebrew never installs as root, so a brew formula ignores both lists.
+
 This applies to a buildhost-GENERATED deb only, which means `fmt=deb`, from this APT repository. A pre-built `.deb` uploaded as an artifact, with `kind=archive`, is served byte-identical. buildhost never injects anything into an uploaded file.
 
 ## Runtime dependencies (apt_depends)
