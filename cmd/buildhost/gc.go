@@ -21,8 +21,9 @@ func init() {
 var gcCmd = &cobra.Command{
 	Use:   "gc",
 	Short: "Garbage-collect evictable releases and unreferenced blobs",
-	Long: "Evicts published releases past keep-N on each (project, branch) and abandoned " +
-		"unpublished uploads, then deletes any content-addressed blob no longer referenced " +
+	Long: "Evicts published releases past keep-N on each project's default branch, past " +
+		"branch keep-N on every other branch, and abandoned unpublished uploads, then " +
+		"deletes any content-addressed blob no longer referenced " +
 		"by anything. Report-only by default: pass --enforce (or set " +
 		"BUILDHOST_RETENTION_ENFORCE=true) to actually delete.",
 	RunE: func(cmd *cobra.Command, _ []string) error {
@@ -78,7 +79,8 @@ func printGCReport(rep retention.Report, settings db.RetentionSettings) {
 	} else {
 		fmt.Println("buildhost gc -- DRY RUN (nothing deleted; pass --enforce to apply)")
 	}
-	fmt.Printf("  keep-N per (project, branch): %d   recency guard: %dh\n", settings.KeepN, settings.RecencyHours)
+	fmt.Printf("  keep-N default branch: %d   other branches: %d   recency guard: %dh\n",
+		settings.KeepN, settings.BranchKeepN, settings.RecencyHours)
 	fmt.Printf("  releases: %d (%d past keep-N, %d abandoned)\n", rep.Releases(), len(rep.EvictedReleases), len(rep.AbandonedReleases))
 
 	for _, r := range rep.EvictedReleases {
