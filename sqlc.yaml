@@ -42,7 +42,13 @@ sql:
               type: "Visibility"
           - column: "projects.service_args"
             go_type:
-              type: "ServiceArgs"
+              type: "ArgList"
+          - column: "projects.install_args"
+            go_type:
+              type: "ArgList"
+          - column: "projects.remove_args"
+            go_type:
+              type: "ArgList"
           - column: "projects.versioning"
             go_type:
               type: "Versioning"

@@ -41,12 +41,12 @@ func TestServiceArgs_StoreAndJSON(t *testing.T) {
 	require.NoError(t, d.SetProjectServiceArgs(ctx, p.ID, []string{"serve", "--config", "/a b"}))
 	got, err = d.GetProject(ctx, "svc")
 	require.NoError(t, err)
-	assert.Equal(t, ServiceArgs{"serve", "--config", "/a b"}, got.ServiceArgs)
+	assert.Equal(t, ArgList{"serve", "--config", "/a b"}, got.ServiceArgs)
 
 	assert.Error(t, d.SetProjectServiceArgs(ctx, p.ID, []string{"a\nb"}))
 	got, err = d.GetProject(ctx, "svc")
 	require.NoError(t, err)
-	assert.Equal(t, ServiceArgs{"serve", "--config", "/a b"}, got.ServiceArgs, "a refused list stores nothing")
+	assert.Equal(t, ArgList{"serve", "--config", "/a b"}, got.ServiceArgs, "a refused list stores nothing")
 
 	require.NoError(t, d.SetProjectServiceArgs(ctx, p.ID, nil))
 	got, err = d.GetProject(ctx, "svc")

@@ -64,6 +64,8 @@ A project can declare that its binary runs as a background service. Declare it i
 
 The `service_args` input names the arguments the service starts the binary with, one per line, for example `serve`. The formula's `service do` block and the deb's systemd unit both pass them in order. An empty input leaves the stored list untouched. `PATCH /api/v1/projects/{project}` with `{"service_args": []}` clears it.
 
+The `install_args` and `remove_args` settings do nothing for a formula. They run the binary as root from the deb's maintainer scripts, and a brew install never runs as root.
+
 Each install format materializes the setting its own way. A Homebrew formula gains a `service do` block. One command activates it, once. It then starts at login, and it survives an upgrade, because the block runs the `opt` path.
 
 ```bash

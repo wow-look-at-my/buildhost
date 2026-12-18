@@ -96,6 +96,14 @@ func debDigestFingerprint(project *db.Project, a *db.Artifact) string {
 		args, _ := json.Marshal([]string(project.ServiceArgs))
 		inputs = append(inputs, "service-args="+string(args))
 	}
+	if a.Kind == db.KindBinary && len(project.InstallArgs) > 0 {
+		args, _ := json.Marshal([]string(project.InstallArgs))
+		inputs = append(inputs, "install-args="+string(args))
+	}
+	if a.Kind == db.KindBinary && len(project.RemoveArgs) > 0 {
+		args, _ := json.Marshal([]string(project.RemoveArgs))
+		inputs = append(inputs, "remove-args="+string(args))
+	}
 	for _, s := range inputs {
 		hsh.Write([]byte(s))
 		hsh.Write([]byte{0})

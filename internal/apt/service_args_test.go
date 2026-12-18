@@ -12,14 +12,14 @@ func TestDebDigestFingerprint_ServiceArgs(t *testing.T) {
 	t.Serial()
 	a := &db.Artifact{Kind: db.KindBinary}
 	base := &db.Project{Name: "svc", CreateService: true}
-	withArgs := &db.Project{Name: "svc", CreateService: true, ServiceArgs: db.ServiceArgs{"serve"}}
-	otherArgs := &db.Project{Name: "svc", CreateService: true, ServiceArgs: db.ServiceArgs{"serve", "--x"}}
+	withArgs := &db.Project{Name: "svc", CreateService: true, ServiceArgs: db.ArgList{"serve"}}
+	otherArgs := &db.Project{Name: "svc", CreateService: true, ServiceArgs: db.ArgList{"serve", "--x"}}
 
 	assert.NotEqual(t, debDigestFingerprint(base, a), debDigestFingerprint(withArgs, a))
 	assert.NotEqual(t, debDigestFingerprint(withArgs, a), debDigestFingerprint(otherArgs, a))
-	assert.Equal(t, debDigestFingerprint(base, a), debDigestFingerprint(&db.Project{Name: "svc", CreateService: true, ServiceArgs: db.ServiceArgs{}}, a),
+	assert.Equal(t, debDigestFingerprint(base, a), debDigestFingerprint(&db.Project{Name: "svc", CreateService: true, ServiceArgs: db.ArgList{}}, a),
 		"no args keeps the digest of a project from before the field")
 
-	noService := &db.Project{Name: "svc", ServiceArgs: db.ServiceArgs{"serve"}}
+	noService := &db.Project{Name: "svc", ServiceArgs: db.ArgList{"serve"}}
 	assert.Equal(t, debDigestFingerprint(&db.Project{Name: "svc"}, a), debDigestFingerprint(noService, a), "args without a unit change nothing in the deb")
 }

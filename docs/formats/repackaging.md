@@ -18,6 +18,10 @@ data.tar gains `/usr/lib/systemd/user/<pkg>.service`. That unit is crash-only, w
 
 `systemctl --global enable` at configure writes pure /etc/systemd/user symlinks. They go active at each user's NEXT graphical login. A best-effort `systemctl --user -M "$SUDO_USER"@ start` covers the live session. prerm runs `--global disable` on remove. Everything is guarded and `||`-true, so a host with no systemctl never leaves the package unconfigured.
 
+A binary-kind deb also runs `projects.install_args` and `projects.remove_args` (`debMaintainerScripts`). The postinst runs `/usr/bin/<pkg>` with the install list on `configure`, ahead of the service block. The prerm runs it with the remove list on `remove`, after the service block. Each argument is one single-quoted shell word. A hook that fails prints one line that names the package, the command and the exit status, and the script still exits 0. A broken hook cannot wedge apt.
+
+A script with no job is not shipped.
+
 A flag-off deb is byte-same, because both members are pinned single-entry. A non-binary kind never materializes the unit. An uploaded `kind=archive` deb is passthrough. Nothing is ever injected into it. The `apt-install-e2e` test asserts the unit and the enable symlink on install. It asserts their absence with the flag off.
 
 The `oci` format streams the layer into `Store.Put`. It tees the uncompressed tar through sha256 for the diffID.
@@ -26,7 +30,7 @@ The `oci` format streams the layer into `Store.Put`. It tees the uncompressed ta
 
 A Cosmopolitan APE rewrites its own file on first run. dpkg installs a binary root-owned at `0755`. `apt install <pkg> && <pkg>` therefore died with "cannot create /usr/bin/<pkg>: Permission denied" for every non-root user. `peekAPE` detects the `MZqFpD='` prologue by byte comparison, not by an execution of the artifact. Such a package installs the binary at `/usr/lib/<pkg>/<pkg>`, plus a generated `/usr/bin/<pkg>` launcher (`debAPELauncher`). The launcher maintains a per-user writable copy under `$XDG_CACHE_HOME/buildhost/<pkg>/<version>/`. A rename publishes it, so concurrent first runs cannot see a partial file.
 
-It falls back to an exec of the installed path when it cannot make a copy. A run of the packaged binary from a maintainer script, to pre-assimilate it, is deliberately NOT done. A registry must never execute a publisher's binary as root on the installing machine. A non-APE package is byte-same to before.
+It falls back to an exec of the installed path when it cannot make a copy. A run of the packaged binary from a maintainer script, to pre-assimilate it, is deliberately NOT done. A deb runs the publisher's binary as root only when the project sets `install_args` or `remove_args`. A non-APE package is byte-same to before.
 
 One more fix landed here, because it blocked the above. `data.tar` carried no DIRECTORY entries. dpkg therefore failed to unpack anything installed outside `/usr/bin`. It reported "unable to create ... No such file or directory". Every `library`-kind and `assets`-kind deb buildhost ever produced was uninstallable. `tarEntry.Dir` now emits the install directory ahead of its files.
 

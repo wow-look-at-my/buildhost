@@ -19,11 +19,13 @@ import * as io from './file-io.ts';
 import { mintOidcToken } from './oidc.ts';
 import { downloadRunArtifact } from './run-artifact.ts';
 import { dependsList } from './depends.ts';
-import { serviceArgsList } from './service-args.ts';
+import { argsList } from './service-args.ts';
 
-export function releaseBody(f: { gitBranch: string; gitCommit: string; version: string; createService: string; defaultBranch: string; aptDepends: string; depends: string; serviceArgs: string }): string {
+export function releaseBody(f: { gitBranch: string; gitCommit: string; version: string; createService: string; defaultBranch: string; aptDepends: string; depends: string; serviceArgs: string; installArgs: string; removeArgs: string }): string {
 	const depends = dependsList(f.depends);
-	const serviceArgs = serviceArgsList(f.serviceArgs);
+	const serviceArgs = argsList(f.serviceArgs);
+	const installArgs = argsList(f.installArgs);
+	const removeArgs = argsList(f.removeArgs);
 	return JSON.stringify({
 		git_branch: f.gitBranch, git_commit: f.gitCommit,
 		...(f.version.length > 0 ? { version: f.version } : {}),
@@ -33,6 +35,8 @@ export function releaseBody(f: { gitBranch: string; gitCommit: string; version: 
 		...(f.aptDepends.length > 0 ? { apt_depends: f.aptDepends } : {}),
 		...(depends !== null ? { depends } : {}),
 		...(serviceArgs !== null ? { service_args: serviceArgs } : {}),
+		...(installArgs !== null ? { install_args: installArgs } : {}),
+		...(removeArgs !== null ? { remove_args: removeArgs } : {}),
 	});
 }
 
@@ -131,6 +135,8 @@ export async function publish(g: ActionGlobals): Promise<void> {
 		aptDepends: String(inputs.apt_depends),
 		depends: String(inputs.depends),
 		serviceArgs: String(inputs.service_args),
+		installArgs: String(inputs.install_args),
+		removeArgs: String(inputs.remove_args),
 	});
 	const sha256 = (f: string) => fileSHA256(path.join(sourceDir, f));
 	const deps: Deps = {
