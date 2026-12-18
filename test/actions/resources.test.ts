@@ -81,6 +81,16 @@ function run(inputs: Record<string, string>) {
 	await mod.createRelease(r.g);
 	assert.deepStrictEqual(sent[0].body, { git_branch: 'main', git_commit: 'c0ffee', notes: '' }, 'a blank service_args sends no field');
 
+	sent = serve(() => ({ status: 201, body: '{"version":"9"}' }));
+	r = run({ project: 'p', version: '', git_branch: '', git_commit: '', notes: '', create_service: '', default_branch: '', apt_depends: '', depends: '', service_args: '', install_args: 'server\n shield \n--system', remove_args: 'server\r\nshield\r\n--remove\n' });
+	await mod.createRelease(r.g);
+	assert.deepStrictEqual(sent[0].body, { git_branch: 'main', git_commit: 'c0ffee', notes: '', install_args: ['server', 'shield', '--system'], remove_args: ['server', 'shield', '--remove'] });
+
+	sent = serve(() => ({ status: 201, body: '{"version":"10"}' }));
+	r = run({ project: 'p', version: '', git_branch: '', git_commit: '', notes: '', create_service: '', default_branch: '', apt_depends: '', depends: '', service_args: '', install_args: ' \n', remove_args: '' });
+	await mod.createRelease(r.g);
+	assert.deepStrictEqual(sent[0].body, { git_branch: 'main', git_commit: 'c0ffee', notes: '' }, 'blank install_args and remove_args send no field');
+
 	assert.strictEqual(mod.resourceURL('https://s', 'project', 'p', ''), 'https://s/api/v1/projects/p');
 	assert.strictEqual(mod.resourceURL('https://s', 'release', 'p', '2'), 'https://s/api/v1/projects/p/releases/2');
 	assert.deepStrictEqual(mod.resourceURL('https://s', 'release', 'p', ''), { error: 'version is required for resource=release' });
