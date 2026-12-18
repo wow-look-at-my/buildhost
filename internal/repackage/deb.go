@@ -65,11 +65,19 @@ func (d *Deb) Repackage(ctx context.Context, input Input) (*Output, error) {
 		Data: []byte(controlContent),
 		Mode: 0o644,
 	}}
-	if withService {
-		controlEntries = append(controlEntries,
-			tarEntry{Name: "./postinst", Data: []byte(debPostinst(pkgName)), Mode: 0o755},
-			tarEntry{Name: "./prerm", Data: []byte(debPrerm(pkgName)), Mode: 0o755},
-		)
+	var installArgs, removeArgs []string
+	if input.Artifact.Kind == db.KindBinary {
+		installArgs, removeArgs = input.Project.InstallArgs, input.Project.RemoveArgs
+	}
+	postinst, prerm, err := debMaintainerScripts(pkgName, withService, installArgs, removeArgs)
+	if err != nil {
+		return nil, fmt.Errorf("project %s: %w", input.Project.Name, err)
+	}
+	if postinst != "" {
+		controlEntries = append(controlEntries, tarEntry{Name: "./postinst", Data: []byte(postinst), Mode: 0o755})
+	}
+	if prerm != "" {
+		controlEntries = append(controlEntries, tarEntry{Name: "./prerm", Data: []byte(prerm), Mode: 0o755})
 	}
 	controlTar, err := buildTarGZ(controlEntries)
 	if err != nil {
@@ -392,15 +400,52 @@ func writeArPad(w io.Writer, size int64) error {
 	return err
 }
 
-// debPostinst is the maintainer script that sets the create_service unit up
-// automatically at install.
-func debPostinst(pkgName string) string {
-	return fmt.Sprintf(debPostinstSh, pkgName, pkgName)
+// debScriptHeader starts every maintainer script.
+const debScriptHeader = "#!/bin/sh\nset -e\n"
+
+// debMaintainerScripts renders the postinst and the prerm of a deb. The
+// postinst runs /usr/bin/<pkg> with installArgs, then enables the
+// create_service unit. The prerm disables the unit, then runs /usr/bin/<pkg>
+// with removeArgs. A script with no job is "", and the deb then ships none.
+func debMaintainerScripts(pkgName string, withService bool, installArgs, removeArgs []string) (postinst, prerm string, err error) {
+	if err := db.ValidateInstallArgs(installArgs); err != nil {
+		return "", "", err
+	}
+	if err := db.ValidateRemoveArgs(removeArgs); err != nil {
+		return "", "", err
+	}
+	var post, pre []string
+	if len(installArgs) > 0 {
+		post = append(post, debHook(pkgName, "postinst", "configure", installArgs))
+	}
+	if withService {
+		post = append(post, fmt.Sprintf(debPostinstServiceSh, pkgName, pkgName))
+		pre = append(pre, fmt.Sprintf(debPrermServiceSh, pkgName))
+	}
+	if len(removeArgs) > 0 {
+		pre = append(pre, debHook(pkgName, "prerm", "remove", removeArgs))
+	}
+	return debScript(post), debScript(pre), nil
 }
 
-// debPrerm undoes the postinst enablement when the package is removed.
-func debPrerm(pkgName string) string {
-	return fmt.Sprintf(debPrermSh, pkgName)
+func debScript(blocks []string) string {
+	if len(blocks) == 0 {
+		return ""
+	}
+	return debScriptHeader + strings.Join(blocks, "")
+}
+
+// debHook renders the block of a maintainer script that runs /usr/bin/<pkg>
+// with args when the script's first argument is when. A failure prints one
+// line to stderr and does not fail dpkg, so a broken hook cannot wedge apt.
+func debHook(pkgName, script, when string, args []string) string {
+	bin := "/usr/bin/" + pkgName
+	command := bin
+	for _, arg := range args {
+		command += " " + shellQuote(arg)
+	}
+	message := shellQuote(pkgName + " " + script + ": " + bin + " " + strings.Join(args, " "))
+	return strings.NewReplacer("{{when}}", when, "{{command}}", command, "{{message}}", message).Replace(debHookSh)
 }
 
 func debArch(a db.Arch) string {
@@ -473,8 +518,11 @@ func debTarHeader(e tarEntry) *tar.Header {
 //go:embed deb-service-unit.toml
 var debServiceUnitToml string
 
-//go:embed deb-postinst.sh
-var debPostinstSh string
+//go:embed deb-postinst-service.sh
+var debPostinstServiceSh string
 
-//go:embed deb-prerm.sh
-var debPrermSh string
+//go:embed deb-prerm-service.sh
+var debPrermServiceSh string
+
+//go:embed deb-hook.sh
+var debHookSh string

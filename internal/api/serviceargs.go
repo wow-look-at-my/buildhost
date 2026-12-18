@@ -1,35 +1,65 @@
-// serviceargs.go holds the service_args code.
+// serviceargs.go holds the code of the argument lists of a project.
 
 package api
 
 import (
+	"context"
 	"net/http"
 	"slices"
 
 	"github.com/wow-look-at-my/buildhost/internal/db"
 )
 
+// argLists holds the argument lists a request declares. A nil list is absent and leaves the stored list.
+type argLists struct {
+	Service *[]string
+	Install *[]string
+	Remove  *[]string
+}
+
 // The caller runs it before any write, so a refusal changes nothing.
-func validServiceArgs(w http.ResponseWriter, args *[]string) bool {
-	if args == nil {
-		return true
+func validArgLists(w http.ResponseWriter, l argLists) bool {
+	checks := []struct {
+		args  *[]string
+		check func([]string) error
+	}{
+		{l.Service, db.ValidateServiceArgs},
+		{l.Install, db.ValidateInstallArgs},
+		{l.Remove, db.ValidateRemoveArgs},
 	}
-	if err := db.ValidateServiceArgs(*args); err != nil {
-		jsonError(w, http.StatusBadRequest, err.Error())
-		return false
+	for _, c := range checks {
+		if c.args == nil {
+			continue
+		}
+		if err := c.check(*c.args); err != nil {
+			jsonError(w, http.StatusBadRequest, err.Error())
+			return false
+		}
 	}
 	return true
 }
 
-// applyServiceArgs stores a declared service_args list. It writes the response and returns false on a failure.
-func (h *Handler) applyServiceArgs(w http.ResponseWriter, r *http.Request, project *db.Project, args *[]string) bool {
-	if args == nil || slices.Equal(*args, []string(project.ServiceArgs)) {
-		return true
+// applyArgLists stores each declared argument list. It writes the response and returns false on a failure.
+func (h *Handler) applyArgLists(w http.ResponseWriter, r *http.Request, project *db.Project, l argLists) bool {
+	sets := []struct {
+		field  string
+		args   *[]string
+		stored *db.ArgList
+		set    func(context.Context, int64, []string) error
+	}{
+		{"service_args", l.Service, &project.ServiceArgs, h.DB.SetProjectServiceArgs},
+		{"install_args", l.Install, &project.InstallArgs, h.DB.SetProjectInstallArgs},
+		{"remove_args", l.Remove, &project.RemoveArgs, h.DB.SetProjectRemoveArgs},
 	}
-	if err := h.DB.SetProjectServiceArgs(r.Context(), project.ID, *args); err != nil {
-		jsonError(w, http.StatusInternalServerError, "failed to update project service_args")
-		return false
+	for _, s := range sets {
+		if s.args == nil || slices.Equal(*s.args, []string(*s.stored)) {
+			continue
+		}
+		if err := s.set(r.Context(), project.ID, *s.args); err != nil {
+			jsonError(w, http.StatusInternalServerError, "failed to update project "+s.field)
+			return false
+		}
+		*s.stored = db.ArgList(slices.Clone(*s.args))
 	}
-	project.ServiceArgs = db.ServiceArgs(slices.Clone(*args))
 	return true
 }
