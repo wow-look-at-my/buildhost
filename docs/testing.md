@@ -32,9 +32,11 @@ Docker pulls and runs the same image too. "Pullable" is a claim about the client
 
 ## homebrew-tap-e2e
 
-CI job `homebrew-tap-e2e` (`ci.yml`) runs the README-documented brew flows against a real spawned buildhost. The commands come from `scripts/brew-doc-flows.sh`. That script extracts the fenced blocks from `README.md` and substitutes only the host.
+CI job `homebrew-tap-e2e` (`ci.yml`) runs the README-documented brew flows against a real spawned buildhost.
 
-`test/dats/homebrew-public.dats` executes the public flow. It asserts that the served `/llms.txt` documents the same blocks. `homebrew-private.dats` executes the private flow and checks the authenticated tap. `homebrew-anon-leak.dats` clones the anonymous tap and probes the unauthorized formula paths.
+Each suite runs them on the runner's own Homebrew. The runner's brew prefix sits outside every sandbox the suites get, which is why they run with `--no-sandbox`. So the tap, the Cellar and the installed files are all real files on the runner. The assertions are about what brew did to those files. The private leg repoints in place the tap the public leg made, and every formula installed through it must survive the switch.
+
+The commands come from `scripts/brew-doc-flows.sh`. It extracts the fenced blocks from `README.md` and substitutes only the host. `test/dats/homebrew-public.dats` executes the public flow and asserts the served `/llms.txt` documents the same blocks. `homebrew-private.dats` executes the private flow and checks the authenticated tap. `homebrew-anon-leak.dats` clones the anonymous tap and probes the unauthorized formula paths.
 
 What the job INSTALLS is the real thing. The public `go-toolchain` project is a fixture name. Its binary is `dats`, from the live registry's own artifact at `dl.pazer.build/dats?os=&arch=`. That is the newest release of the dats default branch, and retention never deletes the newest release of a default branch. A fixture pinned to another branch goes away when the deleted-branch pass removes that branch's builds. That download is public and needs no token.
 
