@@ -31,7 +31,8 @@ shared:
 			# made inside the container, with the busybox of the image.
 			APPROVE='{"approved":true}'
 			docker compose -f "$REPO/docker-compose.ci.yml" exec -T buildhost sh -c '
-				printf "PUT /api/projects/image-strip-e2e/platform-lock-in HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s" "${#1}" "$1" | nc 127.0.0.1 9090
+				# nc closes its half of the connection when its input ends, and the server then gives the request up. The sleep keeps the input open until the answer is back.
+				{ printf "PUT /api/projects/image-strip-e2e/platform-lock-in HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s" "${#1}" "$1"; sleep 3; } | nc 127.0.0.1 9090
 			' approve "$APPROVE" > "$WORK/approve.http"
 			head -n 1 "$WORK/approve.http" | grep -q ' 200 ' || { echo "the admin API did not approve the project:" >&2; cat "$WORK/approve.http" >&2; exit 1; }
 			VERSION="$(auth -X POST "$BASE/api/v1/projects/image-strip-e2e/releases" \
