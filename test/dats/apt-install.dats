@@ -61,7 +61,7 @@ shared:
 			started=""
 			# A short poll reaches the server log that says why it did not start, well before the hook times out.
 			for _ in $(seq 50); do
-				if curl -fsS "$BASE/healthz" >/dev/null 2>&1; then started=yes; break; fi
+				if curl -fsS "$BASE/healthz" >/dev/null 2>&1 && curl -fsS "$ADMIN/admin/inflight" >/dev/null 2>&1; then started=yes; break; fi
 				sleep 0.2
 			done
 			test -n "$started" || { echo "server did not become healthy:" >&2; cat "$WORK/server.log" >&2; exit 1; }
