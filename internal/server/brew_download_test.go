@@ -3,6 +3,7 @@ package server_test
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"crypto/sha256"
 	"fmt"
 	"io"
@@ -81,6 +82,10 @@ func TestBrewFormulaNamesTheBytesItsURLServes(t *testing.T) {
 	resp := env.postJSON(t, "/api/v1/projects", `{"name":"brewapp","versioning":"auto"}`)
 	require.Equal(t, http.StatusCreated, resp.StatusCode)
 	resp.Body.Close()
+	// The fixture is a plain Go ELF, which only an approved project may publish.
+	proj, err := env.database.GetProject(context.Background(), "brewapp")
+	require.NoError(t, err)
+	require.NoError(t, env.database.SetPlatformLockIn(context.Background(), proj.ID, true))
 	resp = env.postJSON(t, "/api/v1/projects/brewapp/releases", `{"git_branch":"master","git_commit":"abc123"}`)
 	require.Equal(t, http.StatusCreated, resp.StatusCode)
 	resp.Body.Close()

@@ -25,6 +25,10 @@ shared:
 			auth() { curl -fsS -H "Authorization: Bearer $TOKEN" "$@"; }
 			auth -X POST "$BASE/api/v1/projects" -H 'Content-Type: application/json' \
 				-d '{"name":"image-strip-e2e","versioning":"auto","is_private":false}' >/dev/null
+			# The fixture is a stock-Go ELF. An admin approves the project for
+			# platform lock-in, as an operator does on the dashboard.
+			curl -fsS -X PUT "http://127.0.0.1:19090/api/projects/image-strip-e2e/platform-lock-in" \
+				-H 'Content-Type: application/json' -d '{"approved":true}' >/dev/null
 			VERSION="$(auth -X POST "$BASE/api/v1/projects/image-strip-e2e/releases" \
 				-H 'Content-Type: application/json' -d '{"git_branch":"master"}' | jq -r .version)"
 			auth -X PUT --data-binary "@$STRIP_FIXTURE" \
