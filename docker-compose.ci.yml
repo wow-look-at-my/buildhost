@@ -13,3 +13,5 @@ services:
       - BUILDHOST_PRIMARY_DOMAIN=*
     ports:
       - "8080:8080"
+      # The admin API, on loopback only. A suite approves a project there.
+      - "127.0.0.1:19090:9090"

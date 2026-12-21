@@ -547,6 +547,11 @@ pages.project = function (name: string): void {
         html += "<tr><td class='info-label'>Versioning</td><td>" +
             '<select id="versioning-select" onchange="App.setVersioning(\'' + h(p.name) + '\', this.value)">' + versioningOpts + "</select>" +
             "</td></tr>";
+        html += "<tr><td class='info-label'>Platform lock-in</td><td>" +
+            '<label title="Allow Go binaries that go-toolchain did not build. Uploads of such binaries are refused without it.">' +
+            '<input type="checkbox" id="platform-lock-in"' + (d.platform_lock_in ? " checked" : "") +
+            ' onchange="App.setPlatformLockIn(\'' + h(p.name) + '\', this.checked)"> ' +
+            "Approve Go binaries not built by go-toolchain</label></td></tr>";
         var pv = d.visibility;
         var autoSource = pv && pv.folder_mode !== "auto"
             ? pv.folder_mode + " from folder " + pv.folder_prefix + "/"
@@ -2268,6 +2273,24 @@ const setVersioning = function (name: string, versioning: string): void {
     }).catch(function (e) { alert(failText("change versioning", e)); pages.project(name); });
 };
 
+const setPlatformLockIn = function (name: string, approved: boolean): void {
+    var q = approved
+        ? "Approve " + name + " for platform lock-in? It may then publish Go binaries that go-toolchain did not build."
+        : "Withdraw platform lock-in from " + name + "? Its uploads of Go binaries that go-toolchain did not build are then refused.";
+    if (!confirm(q)) {
+        pages.project(name);
+        return;
+    }
+    fetch("/api/projects/" + encodeURIComponent(name) + "/platform-lock-in", {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ approved: approved })
+    }).then(function (res) {
+        if (!res.ok) return res.text().then(function (t) { alert("Error: " + t); pages.project(name); });
+        pages.project(name);
+    }).catch(function (e) { alert(failText("change platform lock-in", e)); pages.project(name); });
+};
+
 pages.runFiles = function (): void {
     setTitle("Run Files");
     renderSidebar("run-files");
@@ -2989,4 +3012,4 @@ window.addEventListener("unhandledrejection", function (ev) {
 });
 
 // Exported == reachable as App.x from the inline onclick handlers above.
-export { applyMerge, checkDeletedBranches, copyBranchCheck, copyInventory, downloadBranchCheck, copyTempLink, copyText, deleteToken, downloadArtifact, downloadBackup, downloadInventory, editToken, pages, previewMerge, recheckGoproxy, reloadTokens, runDeletedBranches, runRetention, saveToken, setVersioning, setVisibility };
+export { applyMerge, checkDeletedBranches, copyBranchCheck, copyInventory, downloadBranchCheck, copyTempLink, copyText, deleteToken, downloadArtifact, downloadBackup, downloadInventory, editToken, pages, previewMerge, recheckGoproxy, reloadTokens, runDeletedBranches, runRetention, saveToken, setPlatformLockIn, setVersioning, setVisibility };
