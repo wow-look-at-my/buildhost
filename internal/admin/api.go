@@ -169,6 +169,12 @@ func (s *Server) apiProject(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
+	lockIn, err := s.db.PlatformLockIn(ctx, project.ID)
+	if err != nil {
+		slog.Error("admin api error", "err", err, "path", r.URL.Path)
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
 	releaseModes := make(map[string]db.Visibility, len(releaseVis))
 	for _, rel := range releases {
 		if mode, ok := releaseVis[rel.ID]; ok {
@@ -183,6 +189,7 @@ func (s *Server) apiProject(w http.ResponseWriter, r *http.Request) {
 		"visibility":    vis,
 		"release_modes": releaseModes,
 		"site_modes":    siteVis,
+		"platform_lock_in": lockIn,
 		"base_url":      auth.RequestRootURL(r),
 		"services":      serviceURLs(r),
 	})

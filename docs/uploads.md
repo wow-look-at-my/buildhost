@@ -28,6 +28,14 @@ Multi-platform publish fan-out happens at upload time, not at download time. One
 
 There is deliberately no stored `os=any` value and no download-time fallback. Downloads, `latest` resolution, the format handlers, retention refcounting and CDN caching therefore all see plain per-platform artifacts. `IsBlobReferenced` counts the shared blob until the last row goes.
 
+## Go binaries must come from go-toolchain
+
+`storeUpload` scans every artifact upload for a header of the Go build info (`exeformat.GoScanner`), as it streams to storage. A hash-reference upload scans the stored blob. A file with no header is not a Go binary. The rule does not apply to it.
+
+A Go binary passes only when it is a go-toolchain build: an APE or a wasm module whose Go version contains `-cosmo` (`exeformat.ToolchainBuilt`). Any other Go binary answers 400 and creates no artifact row. That covers a stock-Go ELF. That also covers Mach-O or PE, a fork build that is not an APE, and a header whose version cannot be read. The error names the Go version it found.
+
+The exception is a project an admin approved for platform lock-in. That is a checkbox in the Project Info card of the project's dashboard page (`PUT /api/projects/{name}/platform-lock-in`, table `project_platform_lockin`). The default is off for every project, and there is no server-wide switch. OCI pushes, sites, run files and cache entries are not artifact uploads. The rule does not reach them.
+
 ## Hash-reference uploads
 
 The same PUT also accepts a **hash-reference upload**. It takes an EMPTY body (`ContentLength == 0`) with `?upload_sha256=<64-hex>` and NO `upload_session`. It registers a row, or several, for a blob the project already has in storage, and it re-sends no bytes.
