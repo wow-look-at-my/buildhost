@@ -296,8 +296,8 @@ type storedUpload struct {
 // project already has; anything else streams the body to content-addressed
 func (h *Handler) storeUpload(ctx context.Context, w http.ResponseWriter, r *http.Request, projectID int64) (storedUpload, bool) {
 	if refHex, ok := hashRefRequest(r); ok {
-		key, size, head, ok := h.resolveHashRef(ctx, w, projectID, refHex)
-		if !ok {
+		key, size, head, gb, ok := h.resolveHashRef(ctx, w, projectID, refHex)
+		if !ok || !h.allowGoBinary(ctx, w, projectID, head, gb) {
 			return storedUpload{}, false
 		}
 		return storedUpload{
@@ -313,11 +313,15 @@ func (h *Handler) storeUpload(ctx context.Context, w http.ResponseWriter, r *htt
 
 	hasher := sha256.New()
 	head := &headCapture{}
-	body := io.TeeReader(io.TeeReader(r.Body, hasher), head)
+	var scan exeformat.GoScanner
+	body := io.TeeReader(r.Body, io.MultiWriter(hasher, head, &scan))
 
 	key, size, err := h.Store.Put(ctx, body)
 	if err != nil {
 		jsonError(w, http.StatusInternalServerError, "failed to store artifact")
+		return storedUpload{}, false
+	}
+	if !h.allowGoBinary(ctx, w, projectID, head.head, scan.Result()) {
 		return storedUpload{}, false
 	}
 	return storedUpload{
@@ -327,6 +331,36 @@ func (h *Handler) storeUpload(ctx context.Context, w http.ResponseWriter, r *htt
 		format:     exeformat.Detect(head.head),
 		ntBoot:     exeformat.DetectNTBoot(head.head),
 	}, true
+}
+
+// allowGoBinary refuses a Go binary that go-toolchain did not build, unless an
+// admin approved the project for platform lock-in. A file with no Go build
+// info passes. On a refusal it writes the error response and returns false.
+func (h *Handler) allowGoBinary(ctx context.Context, w http.ResponseWriter, projectID int64, head []byte, gb exeformat.GoBuild) bool {
+	if !gb.Found || exeformat.ToolchainBuilt(head, gb) {
+		return true
+	}
+	approved, err := h.DB.PlatformLockIn(ctx, projectID)
+	if err != nil {
+		jsonError(w, http.StatusInternalServerError, "failed to look up project")
+		return false
+	}
+	if approved {
+		return true
+	}
+	version := gb.Version
+	if version == "" {
+		version = "unreadable"
+	}
+	name := ""
+	if p := auth.ProjectFrom(ctx); p != nil {
+		name = " " + p.Name
+	}
+	jsonError(w, http.StatusBadRequest, fmt.Sprintf(
+		"upload is a Go binary not built by go-toolchain (Go version %s): go-toolchain builds one APE or a wasm "+
+			"module with a -cosmo Go version. Build it with go-toolchain, or have an admin approve project%s for "+
+			"platform lock-in on the admin dashboard", version, name))
+	return false
 }
 
 type headCapture struct{ head []byte }
@@ -345,15 +379,17 @@ func (c *headCapture) Write(p []byte) (int, error) {
 // key, the blob's decompressed size for the artifact row, and its leading
 // bytes for the executable-format check. On failure it writes the error
 // response and returns ok=false.
-func (h *Handler) resolveHashRef(ctx context.Context, w http.ResponseWriter, projectID int64, refHex string) (string, int64, []byte, bool) {
+func (h *Handler) resolveHashRef(ctx context.Context, w http.ResponseWriter, projectID int64, refHex string) (string, int64, []byte, exeformat.GoBuild, bool) {
+	fail := func(status int, msg string) (string, int64, []byte, exeformat.GoBuild, bool) {
+		jsonError(w, status, msg)
+		return "", 0, nil, exeformat.GoBuild{}, false
+	}
 	if !validSHA256Hex.MatchString(refHex) {
-		jsonError(w, http.StatusBadRequest, "invalid upload_sha256: want 64 hex characters")
-		return "", 0, nil, false
+		return fail(http.StatusBadRequest, "invalid upload_sha256: want 64 hex characters")
 	}
 	owned, err := h.DB.BlobBelongsToProject(ctx, projectID, refHex)
 	if err != nil {
-		jsonError(w, http.StatusInternalServerError, "failed to look up blob")
-		return "", 0, nil, false
+		return fail(http.StatusInternalServerError, "failed to look up blob")
 	}
 	exists := false
 	if owned {
