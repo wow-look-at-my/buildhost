@@ -183,15 +183,15 @@ func (s *Server) apiProject(w http.ResponseWriter, r *http.Request) {
 	}
 
 	s.writeJSON(w, map[string]any{
-		"project":       project,
-		"releases":      releases,
-		"sites":         sites,
-		"visibility":    vis,
-		"release_modes": releaseModes,
-		"site_modes":    siteVis,
+		"project":          project,
+		"releases":         releases,
+		"sites":            sites,
+		"visibility":       vis,
+		"release_modes":    releaseModes,
+		"site_modes":       siteVis,
 		"platform_lock_in": lockIn,
-		"base_url":      auth.RequestRootURL(r),
-		"services":      serviceURLs(r),
+		"base_url":         auth.RequestRootURL(r),
+		"services":         serviceURLs(r),
 	})
 }
 
