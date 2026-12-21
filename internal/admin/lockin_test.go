@@ -50,3 +50,28 @@ func TestAdminSetPlatformLockIn(t *testing.T) {
 	require.Equal(t, 200, rec.Code, rec.Body.String())
 	assert.False(t, lockIn())
 }
+
+// A slash-named project reaches the route spelled raw and escaped.
+func TestAdminSetPlatformLockIn_SlashName(t *testing.T) {
+	t.Serial()
+	srv, d := newTestServer(t)
+	ctx := context.Background()
+
+	p := &db.Project{Name: "org/tool", Versioning: db.VersioningAuto}
+	require.NoError(t, d.CreateProject(ctx, p))
+
+	for path, want := range map[string]bool{
+		"/api/projects/org/tool/platform-lock-in":   true,
+		"/api/projects/org%2Ftool/platform-lock-in": false,
+	} {
+		body := `{"approved":false}`
+		if want {
+			body = `{"approved":true}`
+		}
+		rec := serve(srv, "PUT", path, bytes.NewBufferString(body))
+		require.Equal(t, 200, rec.Code, path+": "+rec.Body.String())
+		got, err := d.PlatformLockIn(ctx, p.ID)
+		require.NoError(t, err)
+		assert.Equal(t, want, got, path)
+	}
+}
