@@ -141,7 +141,12 @@ var serveCmd = &cobra.Command{
 			adminHTTP = adminDash.NewHTTPServer()
 			go func() {
 				slog.Info("starting admin dashboard", "addr", cfg.AdminListenAddr)
-				if err := adminHTTP.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				listener, err := admin.Listen(cfg.AdminListenAddr)
+				if err != nil {
+					errc <- fmt.Errorf("admin server: %w", err)
+					return
+				}
+				if err := adminHTTP.Serve(listener); err != nil && err != http.ErrServerClosed {
 					errc <- fmt.Errorf("admin server: %w", err)
 				}
 			}()
