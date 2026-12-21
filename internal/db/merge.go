@@ -262,6 +262,13 @@ func (d *DB) ApplyProjectMerge(ctx context.Context, confirmed *ProjectMergePlan)
 		{"aliases", func(c context.Context, to, from int64) error {
 			return q.ReassignProjectAliases(c, ReassignProjectAliasesParams{ProjectID: to, ProjectID_2: from})
 		}},
+		// The merged project is approved if either project was.
+		{"platform lock-in", func(c context.Context, to, from int64) error {
+			if err := q.CarryPlatformLockIn(c, CarryPlatformLockInParams{IntoID: to, FromID: from}); err != nil {
+				return err
+			}
+			return q.RevokePlatformLockIn(c, from)
+		}},
 	}
 	for _, step := range reassign {
 		if err := step.fn(ctx, dst.ID, src.ID); err != nil {
@@ -292,7 +299,7 @@ func (d *DB) ApplyProjectMerge(ctx context.Context, confirmed *ProjectMergePlan)
 // assertProjectDrained fails the transaction if anything still points at the
 // merged-away project, so a table added later cannot leave orphans behind.
 func assertProjectDrained(ctx context.Context, tx *sql.Tx, projectID int64) error {
-	for _, table := range []string{"releases", "api_tokens", "oidc_policies", "sites", "oci_blob_links", "oci_tags", "project_aliases"} {
+	for _, table := range []string{"releases", "api_tokens", "oidc_policies", "sites", "oci_blob_links", "oci_tags", "project_aliases", "project_platform_lockin"} {
 		var n int
 		if err := tx.QueryRowContext(ctx, "SELECT COUNT(*) FROM "+table+" WHERE project_id = ?", projectID).Scan(&n); err != nil {
 			return fmt.Errorf("drain check %s: %w", table, err)

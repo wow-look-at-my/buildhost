@@ -18,6 +18,21 @@ func (q *Queries) ApprovePlatformLockIn(ctx context.Context, projectID int64) er
 	return err
 }
 
+const carryPlatformLockIn = `-- name: CarryPlatformLockIn :exec
+INSERT OR IGNORE INTO project_platform_lockin (project_id)
+SELECT CAST(?1 AS INTEGER) FROM project_platform_lockin AS src WHERE src.project_id = ?2
+`
+
+type CarryPlatformLockInParams struct {
+	IntoID int64 `json:"into_id"`
+	FromID int64 `json:"from_id"`
+}
+
+func (q *Queries) CarryPlatformLockIn(ctx context.Context, arg CarryPlatformLockInParams) error {
+	_, err := q.db.ExecContext(ctx, carryPlatformLockIn, arg.IntoID, arg.FromID)
+	return err
+}
+
 const getPlatformLockIn = `-- name: GetPlatformLockIn :one
 SELECT COUNT(*) FROM project_platform_lockin WHERE project_id = ?
 `
