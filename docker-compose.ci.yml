@@ -13,5 +13,5 @@ services:
       - BUILDHOST_PRIMARY_DOMAIN=*
     ports:
       - "8080:8080"
-      # The admin API, on loopback only. A suite approves a project there.
-      - "127.0.0.1:19090:9090"
+      # The admin API takes no token, so its port is never published. A suite
+      # that needs it speaks to it inside the container.
