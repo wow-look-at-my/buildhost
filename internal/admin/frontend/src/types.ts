@@ -138,6 +138,7 @@ export interface ProjectData {
     visibility?: ProjectVisibility;
     release_modes?: Record<string, VisibilityMode>;
     site_modes?: Record<string, VisibilityMode>;
+    platform_lock_in?: boolean;
 }
 
 export interface Release {

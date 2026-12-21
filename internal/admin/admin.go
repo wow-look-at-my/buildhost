@@ -134,6 +134,7 @@ func (s *Server) NewHTTPServer() *http.Server {
 	mux.HandleFunc("GET /api/projects/{name}/merge-plan", router.Allow, s.apiMergePlan)
 	mux.HandleFunc("POST /api/projects/{name}/merge", router.Allow, s.apiMerge)
 	mux.HandleFunc("PUT /api/projects/{name}/versioning", router.Allow, s.apiSetVersioning)
+	mux.HandleFunc("PUT /api/projects/{name}/platform-lock-in", router.Allow, s.apiSetPlatformLockIn)
 	mux.HandleFunc("PUT /api/projects/{name}/visibility", router.Allow, s.apiSetProjectVisibility)
 	mux.HandleFunc("PUT /api/projects/{name}/releases/{version}/visibility", router.Allow, s.apiSetReleaseVisibility)
 	mux.HandleFunc("PUT /api/projects/{name}/site-visibility", router.Allow, s.apiSetSiteVisibility)
