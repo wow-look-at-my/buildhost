@@ -34,7 +34,9 @@ There is deliberately no stored `os=any` value and no download-time fallback. Do
 
 A Go binary passes only when it is a go-toolchain build: an APE or a wasm module whose Go version contains `-cosmo` (`exeformat.ToolchainBuilt`). Any other Go binary answers 400 and creates no artifact row. That covers a stock-Go ELF. That also covers Mach-O or PE, a fork build that is not an APE, and a header whose version cannot be read. The error names the Go version it found.
 
-The exception is a project an admin approved for platform lock-in. That is a checkbox in the Project Info card of the project's dashboard page (`PUT /api/projects/{name}/platform-lock-in`, table `project_platform_lockin`). The default is off for every project, and there is no server-wide switch. A merge of duplicate projects keeps the approval when either project had it. An e2e suite that publishes a stock-Go ELF approves its project through that admin endpoint before the upload. OCI pushes, sites, run files and cache entries are not artifact uploads. The rule does not reach them.
+The exception is a project an admin approved for platform lock-in. That is a checkbox in the Project Info card of the project's dashboard page (`PUT /api/projects/{name}/platform-lock-in`, table `project_platform_lockin`). The default is off for every project, and there is no server-wide switch. A merge of duplicate projects keeps the approval when either project had it. An e2e suite that publishes a stock-Go ELF approves its project through that admin endpoint before the upload. OCI pushes, sites, run files and cache entries are not artifact uploads.
+
+The rule does not reach them.
 
 ## Hash-reference uploads
 
