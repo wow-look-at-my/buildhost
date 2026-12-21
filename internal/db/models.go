@@ -196,6 +196,11 @@ type ProjectAlias struct {
 	CreatedAt time.Time `json:"created_at"`
 }
 
+type ProjectPlatformLockin struct {
+	ProjectID  int64     `json:"project_id"`
+	ApprovedAt time.Time `json:"approved_at"`
+}
+
 type ProjectVisibility struct {
 	ProjectID   int64      `json:"project_id"`
 	Mode        Visibility `json:"mode"`
