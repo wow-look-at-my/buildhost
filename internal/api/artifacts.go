@@ -396,26 +396,27 @@ func (h *Handler) resolveHashRef(ctx context.Context, w http.ResponseWriter, pro
 		// The blob may have been garbage-collected since its rows were
 		// evicted; a dangling reference must miss, not create a broken row.
 		if exists, err = h.Store.Exists(ctx, refHex); err != nil {
-			jsonError(w, http.StatusInternalServerError, "failed to look up blob")
-			return "", 0, nil, false
+			return fail(http.StatusInternalServerError, "failed to look up blob")
 		}
 	}
 	if !owned || !exists {
-		jsonError(w, http.StatusNotFound, "no blob with this upload_sha256 in this project")
-		return "", 0, nil, false
+		return fail(http.StatusNotFound, "no blob with this upload_sha256 in this project")
 	}
-	// Read the decompressed size from the blob header, plus enough leading
+	// Read the decompressed size from the blob header, the leading bytes, and the whole blob for the Go build info check.
 	rc, size, err := h.Store.Get(ctx, refHex)
 	if err != nil {
-		jsonError(w, http.StatusInternalServerError, "failed to read blob")
-		return "", 0, nil, false
+		return fail(http.StatusInternalServerError, "failed to read blob")
 	}
 	defer rc.Close()
 	head := make([]byte, exeformat.SniffLen)
 	n, err := io.ReadFull(rc, head)
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
-		jsonError(w, http.StatusInternalServerError, "failed to read blob")
-		return "", 0, nil, false
+		return fail(http.StatusInternalServerError, "failed to read blob")
 	}
-	return refHex, size, head[:n], true
+	var scan exeformat.GoScanner
+	_, _ = scan.Write(head[:n])
+	if _, err := io.Copy(&scan, rc); err != nil {
+		return fail(http.StatusInternalServerError, "failed to read blob")
+	}
+	return refHex, size, head[:n], scan.Result(), true
 }
