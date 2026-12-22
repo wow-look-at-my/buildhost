@@ -105,7 +105,10 @@ The admin dashboard starts automatically on a separate port (default `:9090`). S
 ```bash
 BUILDHOST_ADMIN_LISTEN_ADDR=:9090 buildhost serve   # listen on all interfaces (default)
 BUILDHOST_ADMIN_LISTEN_ADDR= buildhost serve         # disable admin dashboard
+BUILDHOST_ADMIN_LISTEN_ADDR=unix:/run/buildhost/admin.sock buildhost serve   # a socket only its owner opens
 ```
+
+The admin API takes no token, so whoever reaches its address is an admin. A TCP address is for a network nobody else is on, behind a reverse proxy that authenticates. On a machine other users or jobs share, use the `unix:` form: the socket has mode 0600, and `curl --unix-socket` reaches it. Never publish the admin port of a container on its host. `docker-compose.ci.yml` does not, and a CI suite that needs the admin API speaks to it inside the container or through such a socket.
 
 ## Telemetry (OpenTelemetry)
 

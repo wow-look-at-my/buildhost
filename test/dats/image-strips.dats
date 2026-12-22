@@ -26,9 +26,15 @@ shared:
 			auth -X POST "$BASE/api/v1/projects" -H 'Content-Type: application/json' \
 				-d '{"name":"image-strip-e2e","versioning":"auto","is_private":false}' >/dev/null
 			# The fixture is a stock-Go ELF. An admin approves the project for
-			# platform lock-in, as an operator does on the dashboard.
-			curl -fsS -X PUT "http://127.0.0.1:19090/api/projects/image-strip-e2e/platform-lock-in" \
-				-H 'Content-Type: application/json' -d '{"approved":true}' >/dev/null
+			# platform lock-in, as an operator does on the dashboard. The admin
+			# API takes no token and its port is not published. The request is
+			# made inside the container, with the busybox of the image.
+			APPROVE='{"approved":true}'
+			docker compose -f "$REPO/docker-compose.ci.yml" exec -T buildhost sh -c '
+				# nc closes its half of the connection when its input ends, and the server then gives the request up. The sleep keeps the input open until the answer is back.
+				{ printf "PUT /api/projects/image-strip-e2e/platform-lock-in HTTP/1.0\r\nHost: localhost\r\nContent-Type: application/json\r\nContent-Length: %s\r\n\r\n%s" "${#1}" "$1"; sleep 3; } | nc 127.0.0.1 9090
+			' approve "$APPROVE" > "$WORK/approve.http"
+			head -n 1 "$WORK/approve.http" | grep -q ' 200 ' || { echo "the admin API did not approve the project:" >&2; cat "$WORK/approve.http" >&2; exit 1; }
 			VERSION="$(auth -X POST "$BASE/api/v1/projects/image-strip-e2e/releases" \
 				-H 'Content-Type: application/json' -d '{"git_branch":"master"}' | jq -r .version)"
 			auth -X PUT --data-binary "@$STRIP_FIXTURE" \
