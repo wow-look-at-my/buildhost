@@ -101,7 +101,7 @@ var Settings = []Setting{
 	{Name: "BUILDHOST_STORAGE_COMPRESS", Group: "Server", Kind: KindBool, Default: "true", Description: "zstd-compress stored blobs."},
 	{Name: "BUILDHOST_OTEL_ENDPOINT", Group: "Server", Kind: KindString, Description: "OTLP/HTTP endpoint for traces and logs. Empty disables telemetry."},
 	{Name: "BUILDHOST_LISTEN_ADDR", Group: "Server", Kind: KindString, Default: ":8080", EnvOnly: true, Description: "Main server address. The deployment's port wiring depends on it."},
-	{Name: "BUILDHOST_ADMIN_LISTEN_ADDR", Group: "Server", Kind: KindString, Default: ":9090", EnvOnly: true, Description: "Admin dashboard address. Empty disables the dashboard."},
+	{Name: "BUILDHOST_ADMIN_LISTEN_ADDR", Group: "Server", Kind: KindString, Default: ":9090", EnvOnly: true, Description: "Admin dashboard address: host:port, or unix:PATH for a socket only its owner opens. Empty disables the dashboard."},
 	{Name: "BUILDHOST_DATA_DIR", Group: "Server", Kind: KindString, Default: "./data", EnvOnly: true, Description: "Blob store and temp directory."},
 	{Name: "BUILDHOST_TEMP_DIR", Group: "Server", Kind: KindString, EnvOnly: true, Description: "Scratch root for request-path temporary files. Empty means the buildhost directory under TMPDIR."},
 	{Name: "BUILDHOST_UPX", Group: "Server", Kind: KindString, EnvOnly: true, Description: "Path of the UPX packer. Empty means the copy the image ships, then upx on PATH."},
