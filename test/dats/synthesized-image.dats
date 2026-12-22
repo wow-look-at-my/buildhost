@@ -32,8 +32,9 @@ shared:
 			BUILDHOST_DATA_DIR="$WORK/data"; export BUILDHOST_DATA_DIR
 			BUILDHOST_DB_PATH="$WORK/data/buildhost.db"; export BUILDHOST_DB_PATH
 			BUILDHOST_LISTEN_ADDR=":$PORT"; export BUILDHOST_LISTEN_ADDR
-			BUILDHOST_ADMIN_LISTEN_ADDR="127.0.0.1:$(( PORT + 1 ))"; export BUILDHOST_ADMIN_LISTEN_ADDR
-			ADMIN="http://$BUILDHOST_ADMIN_LISTEN_ADDR"
+			# The admin API takes no token. It listens on a socket only this user opens, not on a port of the machine.
+			BUILDHOST_ADMIN_LISTEN_ADDR="unix:$WORK/admin.sock"; export BUILDHOST_ADMIN_LISTEN_ADDR
+			admin() { curl -fsS --unix-socket "$WORK/admin.sock" "$@"; }
 			# Required. This suite addresses the server by several Hosts, so none is canonical: "*" is the explicit opt-in.
 			BUILDHOST_PRIMARY_DOMAIN="*"; export BUILDHOST_PRIMARY_DOMAIN
 			TOKEN="$($RUN bootstrap --name e2e | tail -n1)"
@@ -44,7 +45,7 @@ shared:
 			echo "$!" > "$WORK/server.pid"
 			started=""
 			for _ in $(seq 50); do
-				if curl -fsS "$BASE/healthz" >/dev/null 2>&1 && curl -fsS "$ADMIN/admin/inflight" >/dev/null 2>&1; then started=yes; break; fi
+				if curl -fsS "$BASE/healthz" >/dev/null 2>&1 && admin "http://admin/admin/inflight" >/dev/null 2>&1; then started=yes; break; fi
 				sleep 0.2
 			done
 			test -n "$started" || { echo "server did not become healthy:" >&2; cat "$WORK/server.log" >&2; exit 1; }
@@ -53,7 +54,7 @@ shared:
 				-d '{"name":"netcheck","versioning":"auto","is_private":false}' >/dev/null
 			# netcheck is a stock-Go ELF. An admin approves the project for
 			# platform lock-in, as an operator does on the dashboard.
-			curl -fsS -X PUT "$ADMIN/api/projects/netcheck/platform-lock-in" \
+			admin -X PUT "http://admin/api/projects/netcheck/platform-lock-in" \
 				-H 'Content-Type: application/json' -d '{"approved":true}' >/dev/null
 			VERSION="$(auth -X POST "$BASE/api/v1/projects/netcheck/releases" \
 				-H 'Content-Type: application/json' -d '{"git_branch":"master"}' | jq -r .version)"
