@@ -190,7 +190,11 @@ func (s *Server) NewHTTPServer() *http.Server {
 }
 
 func (s *Server) ListenAndServe() error {
-	return s.NewHTTPServer().ListenAndServe()
+	listener, err := Listen(s.cfg.AdminListenAddr)
+	if err != nil {
+		return err
+	}
+	return s.NewHTTPServer().Serve(listener)
 }
 
 // jsSnippetsOrigin serves the js-snippets library the dashboard imports.
