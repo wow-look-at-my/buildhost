@@ -150,6 +150,9 @@ type brewData struct {
 // BrewTap is the tap name every install command adds the generated tap under.
 const BrewTap = "pazer/build"
 
+// BrewDownloadCoding is the transfer coding a formula URL names.
+const BrewDownloadCoding = "zstd"
+
 // BrewDependency is the tap-qualified name a formula depends on another formula by.
 func BrewDependency(formula string) string {
 	return BrewTap + "/" + formula
@@ -313,6 +316,7 @@ func (b *Brew) Repackage(_ context.Context, input Input) (*Output, error) {
 			q.Set("v", "v"+version)
 		}
 		q.Set("fmt", PayloadFormat)
+		q.Set("coding", BrewDownloadCoding)
 		url = dlBase + "/" + input.Project.Name + "?" + q.Encode()
 	}
 

@@ -124,3 +124,33 @@ func TestBrewFormulaNamesTheBytesItsURLServes(t *testing.T) {
 		assert.Equal(t, wantSHA, fmt.Sprintf("%x", sha256.Sum256(got)), "Accept-Encoding: %s", accept)
 	}
 }
+
+// The formula URL names zstd, and an upload that is its own payload passes the
+// stored zstd stream through. A zstd client gets it without recompression.
+func TestBrewFormulaZstdDownload(t *testing.T) {
+	t.Serial("it boots the server, whose routes and download shaper are process-wide")
+	env := setup(t)
+	payload, _ := seedAPERelease(t, env, "brewape")
+	wantSHA := fmt.Sprintf("%x", sha256.Sum256(payload))
+
+	resp := env.postJSON(t, "/api/v1/projects/brewape/releases/1/publish", `{}`)
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	resp.Body.Close()
+
+	resp = env.getSubdomain(t, "brew", "/Formula/brewape.rb")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	formula := string(readBody(t, resp))
+	m := formulaDownload.FindStringSubmatch(formula)
+	require.NotNil(t, m, "no url and sha256 in the formula:\n%s", formula)
+	download, err := url.Parse(m[1])
+	require.NoError(t, err)
+	assert.Contains(t, m[1], "coding=zstd")
+	assert.Equal(t, wantSHA, m[2])
+
+	resp = env.fetchCoded(t, download, "zstd")
+	require.Equal(t, http.StatusOK, resp.StatusCode)
+	assert.Equal(t, "zstd", resp.Header.Get("Content-Encoding"))
+	wire := readBody(t, resp)
+	got := decodeBody(t, "zstd", wire)
+	assert.Equal(t, wantSHA, fmt.Sprintf("%x", sha256.Sum256(got)))
+}

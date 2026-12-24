@@ -2,6 +2,9 @@
 # Stock Go cannot resolve the v0.0.0 placeholder that an org module keeps in go.mod.
 set -euo pipefail
 
+# Upstream go refuses the fork mark go-toolchain writes, so this stock sync starts without it.
+sh "$(dirname "$0")/../../scripts/drop-fork-mark.sh"
+
 branch="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME:?GITHUB_REF_NAME is not set}}"
 export GOPRIVATE='github.com/wow-look-at-my/*'
 if [ -n "${GITHUB_ENV:-}" ]; then echo "GOPRIVATE=$GOPRIVATE" >> "$GITHUB_ENV"; fi

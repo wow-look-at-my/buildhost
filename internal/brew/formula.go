@@ -427,6 +427,7 @@ func brewDownloadURL(baseURL, project, version string, osName db.OS, arch db.Arc
 	}
 	q := url.Values{}
 	q.Set("arch", string(arch))
+	q.Set("coding", repackage.BrewDownloadCoding)
 	q.Set("fmt", repackage.PayloadFormat)
 	q.Set("os", string(osName))
 	q.Set("v", version)

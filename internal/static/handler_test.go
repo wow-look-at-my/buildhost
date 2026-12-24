@@ -28,6 +28,7 @@ func TestCanonicalQuery(t *testing.T) {
 		{"keeps debug", "debug=1&project=myapp&v=1&os=linux&arch=amd64", "arch=amd64&debug=1&os=linux&project=myapp&v=1"},
 		{"normalizes os/arch aliases", "arch=X64&os=Linux&project=myapp&v=1", "arch=amd64&os=linux&project=myapp&v=1"},
 		{"keeps any sentinel", "arch=any&fmt=npm-wrapper&os=any&project=myapp&v=1", "arch=any&fmt=npm-wrapper&os=any&project=myapp&v=1"},
+		{"keeps coding", "coding=gzip&project=myapp&v=1&os=linux&arch=amd64", "arch=amd64&coding=gzip&os=linux&project=myapp&v=1"},
 		{"empty", "", ""},
 		{"only unknown", "foo=bar&baz=qux", ""},
 	}
@@ -52,6 +53,13 @@ func TestURL_WithDebug(t *testing.T) {
 	base, _ := url.Parse("https://example.com")
 	u := URL(base, For("myapp").WithVersion("1").WithOS("linux").WithArch("amd64").WithFmt("raw").WithDebug(true))
 	assert.Equal(t, "https://example.com/file?arch=amd64&debug=1&fmt=raw&os=linux&project=myapp&v=1", u)
+}
+
+func TestURL_WithCoding(t *testing.T) {
+	t.Serial()
+	base, _ := url.Parse("https://example.com")
+	u := URL(base, For("myapp").WithVersion("1").WithOS("linux").WithArch("amd64").WithFmt("stripped").WithCoding("gzip"))
+	assert.Equal(t, "https://example.com/file?arch=amd64&coding=gzip&fmt=stripped&os=linux&project=myapp&v=1", u)
 }
 
 func TestURL_ParamsSorted(t *testing.T) {
