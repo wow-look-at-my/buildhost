@@ -52,7 +52,7 @@ func TestListEvictableReleases_KeepNPerBranch(t *testing.T) {
 	retRelease(t, d, p.ID, "dev-2", 7, "dev")
 
 	future := time.Now().Add(48 * time.Hour)
-	got, err := d.ListEvictableReleases(ctx, 2, future)
+	got, err := d.ListEvictableReleases(ctx, EvictionPolicy{KeepN: 2, BranchKeepN: 2, RecencyCutoff: future})
 	require.NoError(t, err)
 
 	var versions []string
@@ -62,9 +62,42 @@ func TestListEvictableReleases_KeepNPerBranch(t *testing.T) {
 	assert.ElementsMatch(t, []string{"v1", "v2", "v3"}, versions)
 
 	// A cutoff in the past excludes everything (recency guard): all rows are fresh.
-	got, err = d.ListEvictableReleases(ctx, 2, time.Now().Add(-time.Hour))
+	got, err = d.ListEvictableReleases(ctx, EvictionPolicy{KeepN: 2, BranchKeepN: 2, RecencyCutoff: time.Now().Add(-time.Hour)})
 	require.NoError(t, err)
 	assert.Empty(t, got)
+}
+
+func TestListEvictableReleases_BranchKeepN(t *testing.T) {
+	t.Serial()
+	d := openTestDB(t)
+	ctx := context.Background()
+	p := retProject(t, d, "proj")
+	require.NoError(t, d.SetProjectDefaultBranch(ctx, p.ID, "main"))
+	for i := 1; i <= 3; i++ {
+		retRelease(t, d, p.ID, fmt.Sprintf("v%d", i), int64(i), "main")
+	}
+	for i := 1; i <= 3; i++ {
+		retRelease(t, d, p.ID, fmt.Sprintf("dev-%d", i), int64(10+i), "dev")
+	}
+	future := time.Now().Add(48 * time.Hour)
+
+	// The default branch keeps releases, every other branch only its tip.
+	got, err := d.ListEvictableReleases(ctx, EvictionPolicy{KeepN: 2, BranchKeepN: 1, RecencyCutoff: future})
+	require.NoError(t, err)
+	var versions []string
+	for _, r := range got {
+		versions = append(versions, r.Version)
+	}
+	assert.ElementsMatch(t, []string{"v1", "dev-1", "dev-2"}, versions)
+
+	// Raising the branch count keeps the rest of the branch as well.
+	got, err = d.ListEvictableReleases(ctx, EvictionPolicy{KeepN: 2, BranchKeepN: 3, RecencyCutoff: future})
+	require.NoError(t, err)
+	versions = versions[:0]
+	for _, r := range got {
+		versions = append(versions, r.Version)
+	}
+	assert.ElementsMatch(t, []string{"v1"}, versions)
 }
 
 func TestListEvictableReleases_KeepZeroStillKeepsTip(t *testing.T) {
@@ -77,7 +110,7 @@ func TestListEvictableReleases_KeepZeroStillKeepsTip(t *testing.T) {
 	retRelease(t, d, p.ID, "v3", 3, "main")
 	future := time.Now().Add(48 * time.Hour)
 
-	got, err := d.ListEvictableReleases(ctx, 0, future)
+	got, err := d.ListEvictableReleases(ctx, EvictionPolicy{KeepN: 0, BranchKeepN: 0, RecencyCutoff: future})
 	require.NoError(t, err)
 	var versions []string
 	for _, r := range got {
@@ -98,7 +131,7 @@ func TestListEvictableReleases_Pins(t *testing.T) {
 	retRelease(t, d, p.ID, "v4", 4, "main")
 	future := time.Now().Add(48 * time.Hour)
 
-	got, err := d.ListEvictableReleases(ctx, 2, future)
+	got, err := d.ListEvictableReleases(ctx, EvictionPolicy{KeepN: 2, BranchKeepN: 2, RecencyCutoff: future})
 	require.NoError(t, err)
 	assert.Len(t, got, 2)
 
@@ -107,7 +140,7 @@ func TestListEvictableReleases_Pins(t *testing.T) {
 	require.NoError(t, d.CreateArtifact(ctx, &Artifact{
 		ReleaseID: r2.ID, OS: OSLinux, Arch: ArchAMD64, Kind: KindDocker, StorageKey: "dockerkey", Size: 1, SHA256: "x",
 	}))
-	got, err = d.ListEvictableReleases(ctx, 2, future)
+	got, err = d.ListEvictableReleases(ctx, EvictionPolicy{KeepN: 2, BranchKeepN: 2, RecencyCutoff: future})
 	require.NoError(t, err)
 	assert.Empty(t, got)
 }
@@ -267,7 +300,7 @@ func TestSumReclaimableBytes(t *testing.T) {
 		require.NoError(t, d.CreatePackagedArtifact(ctx, a.ID, "deb", fmt.Sprintf("p%d", i), 20, "x", "f", "{}"))
 	}
 	future := time.Now().Add(48 * time.Hour)
-	sum, err := d.SumReclaimableBytes(ctx, 2, future)
+	sum, err := d.SumReclaimableBytes(ctx, EvictionPolicy{KeepN: 2, BranchKeepN: 2, RecencyCutoff: future})
 	require.NoError(t, err)
 	assert.Equal(t, int64(405), sum)
 }
@@ -281,22 +314,25 @@ func TestRetentionSettings(t *testing.T) {
 	s, err := d.GetRetentionSettings(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, 10, s.KeepN)
+	assert.Equal(t, 1, s.BranchKeepN)
 	assert.Equal(t, 24, s.RecencyHours)
 	assert.Equal(t, 30, s.DeletedBranchDays)
 
-	require.NoError(t, d.SeedRetentionSettings(ctx, 5, 12, 45))
-	require.NoError(t, d.SeedRetentionSettings(ctx, 99, 99, 99))
+	require.NoError(t, d.SeedRetentionSettings(ctx, RetentionSettings{KeepN: 5, BranchKeepN: 2, RecencyHours: 12, DeletedBranchDays: 45}))
+	require.NoError(t, d.SeedRetentionSettings(ctx, RetentionSettings{KeepN: 99, BranchKeepN: 99, RecencyHours: 99, DeletedBranchDays: 99}))
 	s, err = d.GetRetentionSettings(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, 5, s.KeepN)
+	assert.Equal(t, 2, s.BranchKeepN)
 	assert.Equal(t, 12, s.RecencyHours)
 	assert.Equal(t, 45, s.DeletedBranchDays)
 
 	// Update overwrites.
-	require.NoError(t, d.UpdateRetentionSettings(ctx, 20, 48, 60))
+	require.NoError(t, d.UpdateRetentionSettings(ctx, RetentionSettings{KeepN: 20, BranchKeepN: 4, RecencyHours: 48, DeletedBranchDays: 60}))
 	s, err = d.GetRetentionSettings(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, 20, s.KeepN)
+	assert.Equal(t, 4, s.BranchKeepN)
 	assert.Equal(t, 48, s.RecencyHours)
 	assert.Equal(t, 60, s.DeletedBranchDays)
 }
@@ -306,7 +342,7 @@ func TestUpdateRetentionSettings_UpsertsWhenUnseeded(t *testing.T) {
 	d := openTestDB(t)
 	ctx := context.Background()
 	// No prior seed: the update must insert the row (upsert), not no-op.
-	require.NoError(t, d.UpdateRetentionSettings(ctx, 3, 6, 9))
+	require.NoError(t, d.UpdateRetentionSettings(ctx, RetentionSettings{KeepN: 3, BranchKeepN: 1, RecencyHours: 6, DeletedBranchDays: 9}))
 	s, err := d.GetRetentionSettings(ctx)
 	require.NoError(t, err)
 	assert.Equal(t, 3, s.KeepN)

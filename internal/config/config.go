@@ -134,7 +134,8 @@ type Config struct {
 	GitHubClientSecret string
 
 	// Retention / garbage collection. Report-only by default: nothing is deleted
-	RetentionKeepN        int // published releases kept per (project, branch)
+	RetentionKeepN        int // published releases kept on a project's default branch
+	RetentionBranchKeepN  int // published releases kept on every other branch
 	RetentionInterval     time.Duration
 	RetentionRecencyGuard time.Duration // never evict releases newer than this
 	RetentionEnforce      bool          // actually delete; false = report-only
@@ -366,10 +367,11 @@ func loadWith(lk func(name string) (string, bool)) Config {
 		OIDCIssuers:     []string{"https://token.actions.githubusercontent.com"},
 
 		RetentionKeepN:             10,
+		RetentionBranchKeepN:       1,
+		RetentionDeletedBranchDays: 30,
 		RetentionInterval:          0,
 		RetentionRecencyGuard:      24 * time.Hour,
 		RetentionEnforce:           false,
-		RetentionDeletedBranchDays: 30,
 
 		RunFilesKeep:           24 * time.Hour,
 		RunFilesMinFreePercent: 10,
@@ -475,6 +477,11 @@ func loadWith(lk func(name string) (string, bool)) Config {
 	if v := get("BUILDHOST_RETENTION_KEEP_N"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
 			c.RetentionKeepN = n
+		}
+	}
+	if v := get("BUILDHOST_RETENTION_BRANCH_KEEP_N"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n >= 0 {
+			c.RetentionBranchKeepN = n
 		}
 	}
 	if v := get("BUILDHOST_RETENTION_DELETED_BRANCH_DAYS"); v != "" {
