@@ -3,6 +3,9 @@
 
 set -eu
 
+# Upstream go refuses the fork mark go-toolchain writes, so this stock sync starts without it.
+sh "$(dirname "$0")/drop-fork-mark.sh"
+
 mods="$(go mod edit -json | jq -r '
 	.Require[]?
 	| select(.Path | startswith("github.com/wow-look-at-my/"))
