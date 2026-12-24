@@ -14,7 +14,7 @@ import (
 	"github.com/wow-look-at-my/buildhost/internal/storage"
 )
 
-var scope = db.CacheScope{RepoID: "222", Ref: "refs/heads/master"}
+var repoID = "222"
 
 type fixture struct {
 	j *Janitor
@@ -45,7 +45,7 @@ func (f *fixture) save(t *testing.T, key, body string, usedAgo time.Duration) st
 	ctx := t.Context()
 	storageKey, size, err := f.j.Store.Put(ctx, strings.NewReader(body))
 	require.NoError(t, err)
-	inserted, err := f.j.DB.PutCache(ctx, scope, key, "wow-look-at-my/consumer", db.RunBlob{StorageKey: storageKey, Size: size})
+	inserted, err := f.j.DB.PutCache(ctx, repoID, "refs/heads/master", key, "wow-look-at-my/consumer", db.RunBlob{StorageKey: storageKey, Size: size})
 	require.NoError(t, err)
 	require.True(t, inserted)
 	_, err = f.j.DB.Exec(`UPDATE cache_entries SET used_at = datetime('now', ?) WHERE key = ?`, fmt.Sprintf("-%d seconds", int(usedAgo.Seconds())), key)
@@ -55,7 +55,7 @@ func (f *fixture) save(t *testing.T, key, body string, usedAgo time.Duration) st
 
 func (f *fixture) holds(t *testing.T, key string) bool {
 	t.Helper()
-	_, found, err := f.j.DB.GetCache(t.Context(), scope, key)
+	_, found, err := f.j.DB.GetCache(t.Context(), repoID, key)
 	require.NoError(t, err)
 	return found
 }

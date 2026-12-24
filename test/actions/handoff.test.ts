@@ -111,7 +111,7 @@ async function corruptArchiveFails(tmp: string) {
 	await assert.rejects(unpack(archive, path.join(tmp, 'garbage-dst')));
 }
 
-// The cache actions run as a pull request's job in workspace tmp, so a restore can match an entry of the default branch.
+// The cache actions run as a pull request's job in workspace tmp, restoring an entry the repository holds.
 function cacheInputs(server: string, extra: Record<string, string>) {
 	process.env.GITHUB_REPOSITORY = 'wow-look-at-my/consumer';
 	process.env.GITHUB_REF = 'refs/pull/7/merge';
@@ -132,7 +132,7 @@ async function cacheRestoreHitReadsTheMatchedScope(tmp: string) {
 		asked.push(req.url ?? '');
 		if (new URL(req.url ?? '', 'http://x').pathname === '/api/v1/cache') {
 			res.writeHead(200, { 'Content-Type': 'application/json' });
-			res.end(JSON.stringify({ key: 'deps-old', ref: 'refs/heads/master', size: body.length, exact: false, scopes: ['refs/pull/7/merge', 'refs/heads/master'] }));
+			res.end(JSON.stringify({ key: 'deps-old', ref: 'refs/heads/master', size: body.length, exact: false, scopes: ['wow-look-at-my/consumer'] }));
 			return;
 		}
 		res.writeHead(200, { 'X-Content-SHA256': sum });
@@ -152,7 +152,7 @@ async function cacheRestoreHitReadsTheMatchedScope(tmp: string) {
 async function cacheMissLeavesPathAlone(tmp: string, failOnMiss: string, wantFailed: number) {
 	const s = await serve((_req, res) => {
 		res.writeHead(404, { 'Content-Type': 'application/json' });
-		res.end(JSON.stringify({ scopes: ['refs/pull/7/merge'], default_branch: 'not read: GitHub did not answer the default branch' }));
+		res.end(JSON.stringify({ scopes: ['wow-look-at-my/consumer'] }));
 	});
 	const { core, out } = stepCore();
 	const dst = path.join(tmp, `cache-miss-${failOnMiss}`);
@@ -161,7 +161,7 @@ async function cacheMissLeavesPathAlone(tmp: string, failOnMiss: string, wantFai
 	assert.strictEqual(out.outputs['cache-hit'], 'false');
 	assert.strictEqual(fs.existsSync(dst), false, 'a miss creates nothing');
 	assert.strictEqual(out.failed.length, wantFailed);
-	if (wantFailed) assert.match(out.failed[0], /GitHub did not answer/, 'the miss says why the default branch was not searched');
+	if (wantFailed) assert.match(out.failed[0], /No cache entry/, 'the miss names the key');
 }
 
 // A that is not the cache's own answer is a wrong server, not an outage: it fails with its status and body.
@@ -206,7 +206,7 @@ async function cacheSaveOfAHeldKeySendsNothing(tmp: string) {
 	const s = await serve((req, res) => {
 		asked.push(`${req.method} ${new URL(req.url ?? '', 'http://x').pathname}`);
 		res.writeHead(200, { 'Content-Type': 'application/json' });
-		res.end(JSON.stringify({ key: 'k', ref: 'refs/pull/7/merge', size: 1, exact: true, scopes: ['refs/pull/7/merge'] }));
+		res.end(JSON.stringify({ key: 'k', ref: 'refs/heads/master', size: 1, exact: true, scopes: ['wow-look-at-my/consumer'] }));
 	});
 	const { core, out } = stepCore();
 	await saveCache(globalsOf({ core, inputs: cacheInputs(s.url, { path: tmp, key: 'k' }) }));

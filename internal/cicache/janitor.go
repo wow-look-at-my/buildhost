@@ -160,7 +160,7 @@ func (j *Janitor) relievePressure(ctx context.Context, entries []db.CacheEntry, 
 }
 
 func (j *Janitor) delete(ctx context.Context, e db.CacheEntry, reason string, rep *Report) bool {
-	if err := j.DB.DeleteCache(ctx, db.CacheScope{RepoID: e.RepoID, Ref: e.Ref}, e.Key); err != nil {
+	if err := j.DB.DeleteCache(ctx, e.RepoID, e.Key); err != nil {
 		slog.Error("cache: delete entry failed", "repo", e.RepoPath, "ref", e.Ref, "key", e.Key, "err", err)
 		return false
 	}
