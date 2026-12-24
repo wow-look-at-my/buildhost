@@ -17,13 +17,16 @@ export function uploadedSha256(answer: unknown): string {
 	return row?.sha256 ?? '';
 }
 
-/** Sends the file at filePath to urlPath on server, directly or through an upload session, as the token or the job's OIDC token. */
+/**
+ * Sends the file at filePath to urlPath on server, directly or through an upload session, as the token or the job's OIDC token.
+ * A caller that holds the file's sha256 passes it, so the file is hashed once.
+ */
 export async function uploadFile(
 	core: import('./upload').Core, server: string, token: string, urlPath: string, filePath: string,
-	headers: Record<string, string> = {}, chunkSize?: number,
+	headers: Record<string, string> = {}, chunkSize?: number, sha256?: string,
 ): Promise<import('./client').Response> {
 	const send = client(server, tokenSource(server, token), core);
-	const body = await fileBody(fsMod, filePath, await fileSHA256(filePath));
+	const body = await fileBody(fsMod, filePath, sha256 ?? await fileSHA256(filePath));
 	core.info(`Uploading ${body.size} bytes to ${urlPath}`);
 	return putFile(send, core, { urlPath, body, headers, chunkSize });
 }

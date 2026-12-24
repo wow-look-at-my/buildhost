@@ -33,6 +33,8 @@ The job's OIDC token, minted with the server URL as its audience, with `permissi
 - `GET /api/v1/cache?repository=&key=&restore_keys=...` answers the entry a restore reads: `{"key", "ref", "size", "sha256", "exact", "scopes"}`. `scopes` names the repository-wide scope searched. A miss is 404. An outage is a miss too. That outage is with a warning that names the error: a 5xx, 408 or 429, a dropped connection, a lookup slower than 60s. Otherwise, that outage is a download that stalls past its retries or loses its entry. The restore action reports a miss for that answer. The run then builds without the cache, like `actions/cache`. `fail-on-cache-miss: true` fails on an outage as on any miss. A refusal (401, 403), any other status, or a body that is not the cache's answer fails the step with the status and body.
 - `GET /api/v1/cache/{key}?repository=&ref=` serves the entry the repository holds. The `ref` query is accepted for older clients and ignored. It honors `Range` and carries `X-Content-SHA256`.
 - `PUT /api/v1/cache/{key}?repository=` stores the body for the caller's repository, or a finished upload session through `upload_session`. It answers 201, or 409 when the repository holds the key.
+- The same `PUT` with an empty body, `upload_sha256` and no `upload_session` is a hash reference. The action sends one when the answer to its finalize did not arrive. It stores nothing. It answers 201 with the entry when the key holds those bytes, 409 when the key holds other bytes, and 404 when the key is free.
+- The action compares the size and the sha256 in a 201 with the archive it sent. A difference fails the save.
 
 A key is 1 to 512 of `[A-Za-z0-9._-]`.
 
