@@ -78,6 +78,13 @@ func (h *Handler) PutRunFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A hash reference has no body. Never store it: that replaces the file
+	// with an empty one.
+	if ref, ok := hashRefRequest(r); ok {
+		h.runFileByHash(w, r, key, name, ref)
+		return
+	}
+
 	storageKey, size, ok := h.storeCIBody(w, r, "run file")
 	if !ok {
 		return
@@ -96,6 +103,23 @@ func (h *Handler) PutRunFile(w http.ResponseWriter, r *http.Request) {
 	}
 	slog.InfoContext(ctx, "run file stored", "repo", repo.RepoPath, "run_id", key.RunID, "name", name, "size", size)
 	jsonResponse(w, http.StatusCreated, runFileResponse{Name: name, Size: size, SHA256: storageKey})
+}
+
+// runFileByHash answers a put that names its bytes by sha256 and sends none. A
+// client sends it when the answer to its session finalize did not arrive.
+func (h *Handler) runFileByHash(w http.ResponseWriter, r *http.Request, key db.RunKey, name, ref string) {
+	ctx := r.Context()
+	file, found, err := h.DB.GetRunFile(ctx, key, name)
+	if err != nil {
+		slog.ErrorContext(ctx, "run file: read", "err", err)
+		jsonError(w, http.StatusInternalServerError, "failed to read run file")
+		return
+	}
+	if !found || file.StorageKey != ref {
+		jsonError(w, http.StatusNotFound, "the run holds no file named "+name+" with this upload_sha256")
+		return
+	}
+	jsonResponse(w, http.StatusCreated, runFileResponse{Name: name, Size: file.Size, SHA256: file.StorageKey})
 }
 
 // GetRunFile serves a file the caller's run holds. It honors Range, so a

@@ -114,12 +114,23 @@ func (h *Handler) PutCache(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
-	if _, held, err := h.DB.GetCache(ctx, repo.RepoID, key); err != nil {
+	entry, held, err := h.DB.GetCache(ctx, repo.RepoID, key)
+	if err != nil {
 		slog.ErrorContext(ctx, "cache: read", "err", err)
 		jsonError(w, http.StatusInternalServerError, "failed to read the cache")
 		return
-	} else if held {
+	}
+	// A hash reference has no body. A client sends it when the answer to its session finalize did not arrive.
+	ref, byHash := hashRefRequest(r)
+	switch {
+	case byHash && held && entry.StorageKey == ref:
+		jsonResponse(w, http.StatusCreated, cacheEntryResponse{Key: key, Ref: entry.Ref, Size: entry.Size, SHA256: entry.StorageKey, Exact: true})
+		return
+	case held:
 		jsonError(w, http.StatusConflict, repo.RepoPath+" already holds cache key "+key)
+		return
+	case byHash:
+		jsonError(w, http.StatusNotFound, repo.RepoPath+" holds no cache entry "+key+" with this upload_sha256")
 		return
 	}
 
