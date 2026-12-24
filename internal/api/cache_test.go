@@ -2,7 +2,6 @@ package api
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -15,7 +14,6 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/wow-look-at-my/buildhost/internal/auth"
 	"github.com/wow-look-at-my/buildhost/internal/cicache"
-	"github.com/wow-look-at-my/buildhost/internal/db"
 	"github.com/wow-look-at-my/buildhost/internal/diskusage"
 )
 
@@ -24,15 +22,6 @@ func cacheRepo(ref string) auth.OIDCRepoIdentity {
 	repo := testRunRepo
 	repo.Ref = ref
 	return repo
-}
-
-// withDefaultBranch makes the repository's default branch answer branch, or
-// nothing when branch is "".
-func withDefaultBranch(t *testing.T, branch string) {
-	t.Helper()
-	prev := githubDefaultBranch
-	githubDefaultBranch = func(context.Context, string) string { return branch }
-	t.Cleanup(func() { githubDefaultBranch = prev })
 }
 
 func putCache(t *testing.T, h *Handler, repo auth.OIDCRepoIdentity, key string, body []byte) *httptest.ResponseRecorder {
@@ -71,7 +60,6 @@ func getCache(t *testing.T, h *Handler, repo auth.OIDCRepoIdentity, key, ref str
 
 func TestCache_SaveThenRestoreExact(t *testing.T) {
 	t.Serial()
-	withDefaultBranch(t, "master")
 	h := setupTestHandler(t)
 	master := cacheRepo("refs/heads/master")
 	payload := bytes.Repeat([]byte("go-build "), 4096)
@@ -83,7 +71,7 @@ func TestCache_SaveThenRestoreExact(t *testing.T) {
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.True(t, found.Exact)
 	assert.Equal(t, "refs/heads/master", found.Ref)
-	assert.Equal(t, []string{"refs/heads/master"}, found.Scopes, "the default branch is the caller's ref, so it is searched once")
+	assert.Equal(t, []string{master.RepoPath}, found.Scopes, "the cache is repository-wide")
 
 	rec = getCache(t, h, master, "dist-bootstrap-Linux-abc", found.Ref)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
@@ -93,7 +81,6 @@ func TestCache_SaveThenRestoreExact(t *testing.T) {
 
 func TestCache_RestoreKeysTakeTheNewestPrefixMatch(t *testing.T) {
 	t.Serial()
-	withDefaultBranch(t, "master")
 	h := setupTestHandler(t)
 	master := cacheRepo("refs/heads/master")
 	require.Equal(t, http.StatusCreated, putCache(t, h, master, "wasm-old", []byte("old")).Code)
@@ -107,64 +94,43 @@ func TestCache_RestoreKeysTakeTheNewestPrefixMatch(t *testing.T) {
 	assert.False(t, found.Exact)
 }
 
-func TestCache_ABranchReadsItsOwnRefThenTheDefaultBranch(t *testing.T) {
+func TestCache_EntriesAreSharedAcrossBranchesAndPullRequests(t *testing.T) {
 	t.Serial()
-	withDefaultBranch(t, "master")
 	h := setupTestHandler(t)
 	master := cacheRepo("refs/heads/master")
 	pr := cacheRepo("refs/pull/7/merge")
 	other := cacheRepo("refs/pull/8/merge")
-	require.Equal(t, http.StatusCreated, putCache(t, h, master, "deps-1", []byte("master")).Code)
-	require.Equal(t, http.StatusCreated, putCache(t, h, other, "deps-2", []byte("other pull request")).Code)
-
-	rec, found := findCache(t, h, pr, "deps-3", "deps-")
-	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Equal(t, "deps-1", found.Key, "a pull request reads the default branch, never another pull request")
-	assert.Equal(t, "refs/heads/master", found.Ref)
-	assert.Equal(t, []string{"refs/pull/7/merge", "refs/heads/master"}, found.Scopes)
-
-	require.Equal(t, http.StatusCreated, putCache(t, h, pr, "deps-4", []byte("own")).Code)
-	_, found = findCache(t, h, pr, "deps-5", "deps-")
-	assert.Equal(t, "deps-4", found.Key, "the run's own ref comes before the default branch")
-
-	rec = getCache(t, h, pr, "deps-2", "refs/pull/8/merge")
-	assert.Equal(t, http.StatusForbidden, rec.Code, "another pull request's entries are not readable")
-	rec = getCache(t, h, master, "deps-4", "refs/pull/7/merge")
-	assert.Equal(t, http.StatusForbidden, rec.Code, "the default branch does not read a pull request's entries")
-}
-
-func TestCache_ABranchReadsMasterWhenGitHubDoesNotAnswer(t *testing.T) {
-	t.Serial()
-	withDefaultBranch(t, "")
-	h := setupTestHandler(t)
-	master := cacheRepo("refs/heads/master")
 	branch := cacheRepo("refs/heads/feature")
-	require.Equal(t, http.StatusCreated, putCache(t, h, master, "base-image-1", []byte("master")).Code)
+	require.Equal(t, http.StatusCreated, putCache(t, h, master, "deps-1", []byte("master")).Code)
+	require.Equal(t, http.StatusCreated, putCache(t, h, pr, "deps-2", []byte("pull request")).Code)
 
-	rec, found := findCache(t, h, branch, "base-image-1")
+	rec, found := findCache(t, h, other, "deps-1")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.True(t, found.Exact)
-	assert.Equal(t, "refs/heads/master", found.Ref)
-	assert.Equal(t, []string{"refs/heads/feature", "refs/heads/master"}, found.Scopes)
-	assert.Contains(t, found.DefaultBranch, "GitHub did not answer", "the restore says it fell back to master")
+	assert.Equal(t, "refs/heads/master", found.Ref, "a pull request reads an entry master saved")
 
-	rec = getCache(t, h, branch, "base-image-1", "refs/heads/master")
+	rec, found = findCache(t, h, branch, "deps-2")
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
-	assert.Equal(t, []byte("master"), rec.Body.Bytes())
-}
+	assert.True(t, found.Exact)
+	assert.Equal(t, "refs/pull/7/merge", found.Ref, "a branch reads an entry another pull request saved")
 
-func TestCache_GitHubsAnswerWinsOverTheMasterFallback(t *testing.T) {
-	t.Serial()
-	withDefaultBranch(t, "main")
-	h := setupTestHandler(t)
-	_, found := findCache(t, h, cacheRepo("refs/heads/feature"), "base-image-1")
-	assert.Equal(t, []string{"refs/heads/feature", "refs/heads/main"}, found.Scopes)
-	assert.Empty(t, found.DefaultBranch)
+	rec, found = findCache(t, h, master, "deps-3", "deps-")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, "refs/pull/7/merge", found.Ref, "a prefix search spans every ref")
+	assert.False(t, found.Exact)
+
+	rec = getCache(t, h, master, "deps-2", "refs/pull/7/merge")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, []byte("pull request"), rec.Body.Bytes())
+	rec = getCache(t, h, branch, "deps-2", "refs/heads/feature")
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String(), "the ref query does not restrict a lookup")
+
+	dup := putCache(t, h, other, "deps-2", []byte("again"))
+	assert.Equal(t, http.StatusConflict, dup.Code, "a key is written once per repository, whichever ref saved it")
 }
 
 func TestCache_AKeyIsWrittenOnce(t *testing.T) {
 	t.Serial()
-	withDefaultBranch(t, "master")
 	h := setupTestHandler(t)
 	master := cacheRepo("refs/heads/master")
 	require.Equal(t, http.StatusCreated, putCache(t, h, master, "k", []byte("first")).Code)
@@ -177,10 +143,9 @@ func TestCache_AKeyIsWrittenOnce(t *testing.T) {
 
 func TestCache_RefusesAMismatchedOrIncompleteCaller(t *testing.T) {
 	t.Serial()
-	withDefaultBranch(t, "master")
 	h := setupTestHandler(t)
 	noRef := cacheRepo("")
-	assert.Equal(t, http.StatusForbidden, putCache(t, h, noRef, "k", []byte("x")).Code, "a token with no ref names no scope")
+	assert.Equal(t, http.StatusForbidden, putCache(t, h, noRef, "k", []byte("x")).Code, "a token with no ref is refused")
 
 	master := cacheRepo("refs/heads/master")
 	q := url.Values{"repository": {"someone/else"}, "key": {"k"}}
@@ -198,7 +163,6 @@ func TestCache_RefusesAMismatchedOrIncompleteCaller(t *testing.T) {
 // saved.
 func TestCache_ConcurrentRestoresOfOneKeyAllHitThroughAPressureSweep(t *testing.T) {
 	t.Serial()
-	withDefaultBranch(t, "main")
 	h := setupTestHandler(t)
 	branch := cacheRepo("refs/heads/claude/funny-pascal")
 	payload := bytes.Repeat([]byte("stage1 "), 8192)
@@ -243,7 +207,7 @@ func TestCache_ConcurrentRestoresOfOneKeyAllHitThroughAPressureSweep(t *testing.
 		require.Equal(t, http.StatusOK, codes[i], "leg %d: %s", i, bodies[i])
 		assert.Equal(t, payload, bodies[i], "leg %d", i)
 	}
-	_, found, err := h.DB.GetCache(t.Context(), db.CacheScope{RepoID: branch.RepoID, Ref: branch.Ref}, key)
+	_, found, err := h.DB.GetCache(t.Context(), branch.RepoID, key)
 	require.NoError(t, err)
 	assert.True(t, found, "the pressure sweep keeps an entry saved and restored minutes ago")
 }

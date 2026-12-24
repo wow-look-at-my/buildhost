@@ -294,7 +294,7 @@ CREATE TABLE run_files (
 
 CREATE INDEX IF NOT EXISTS idx_run_files_storage_key ON run_files(storage_key);
 
--- Cache entries (mirrored from migrations/024_cache_entries.sql).
+-- Cache entries (mirrored from migrations/034_cache_repo_scope.sql).
 CREATE TABLE cache_entries (
     repo_id     TEXT NOT NULL,
     ref         TEXT NOT NULL,
@@ -305,7 +305,7 @@ CREATE TABLE cache_entries (
     created_at  DATETIME NOT NULL DEFAULT (datetime('now')),
     used_at     DATETIME NOT NULL DEFAULT (datetime('now')),
     reads       INTEGER NOT NULL DEFAULT 0,
-    PRIMARY KEY (repo_id, ref, key)
+    PRIMARY KEY (repo_id, key)
 );
 
 CREATE INDEX IF NOT EXISTS idx_cache_entries_storage_key ON cache_entries(storage_key);

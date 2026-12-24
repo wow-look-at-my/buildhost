@@ -128,7 +128,7 @@ export async function restoreCache(g: ActionGlobals): Promise<void> {
 			miss(`cache restore of ${key} failed, so this run builds as a cache miss: ${errorText(e)}`);
 			return;
 		}
-		const searched = `searched ${found.scopes.join(', ')}` + (found.default_branch ? `; the default branch was ${found.default_branch}` : '');
+		const searched = `searched ${found.scopes.join(', ')}`;
 		if (!found.key) {
 			g.core.setOutput('cache-hit', 'false');
 			g.core.setOutput('cache-matched-key', '');
@@ -156,7 +156,7 @@ export async function restoreCache(g: ActionGlobals): Promise<void> {
 	});
 }
 
-/** buildhost-cache-save: stores path under key for the run's ref. A key the ref holds already stays as it is. */
+/** buildhost-cache-save: stores path under key for the run's repository. A key the repository holds already stays as it is. */
 export async function saveCache(g: ActionGlobals): Promise<void> {
 	const server = String(g.inputs.server);
 	const token = String(g.inputs.token);
@@ -168,8 +168,8 @@ export async function saveCache(g: ActionGlobals): Promise<void> {
 		for (const m of tree.members.filter((m) => !members.includes(m))) g.core.warning(`cache path ${join(tree.root, m)} does not exist, so the entry leaves it out`);
 		if (members.length === 0) throw new Error(`no path to save exists: ${tree.members.map((m) => join(tree.root, m)).join(', ')}`);
 		const found = await findCache(server, tokenSource(server, token).bearer, key, []);
-		if (found.key === key && found.ref === process.env.GITHUB_REF) {
-			g.core.info(`${found.ref} already holds cache key ${key}. A key is written once, so this save stores nothing.`);
+		if (found.key === key) {
+			g.core.info(`The repository already holds cache key ${key}. A key is written once, so this save stores nothing.`);
 			return;
 		}
 		const resp = await packAndUpload(g, server, token, tree.root, members, archive, `/api/v1/cache/${encodeURIComponent(key)}?${repoQuery(process.env)}`);
