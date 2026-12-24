@@ -151,7 +151,7 @@ type brewData struct {
 const BrewTap = "pazer/build"
 
 // BrewDownloadCoding is the transfer coding a formula URL names.
-const BrewDownloadCoding = "gzip"
+const BrewDownloadCoding = "zstd"
 
 // BrewDependency is the tap-qualified name a formula depends on another formula by.
 func BrewDependency(formula string) string {

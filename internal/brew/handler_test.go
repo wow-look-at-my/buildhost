@@ -219,7 +219,7 @@ func TestServeFormula_EmitsAllSupportedPlatforms(t *testing.T) {
 	assert.NotContains(t, body, "os=windows")
 	// Dual-OS: importable everywhere as-is, so no platform gate; the top-level
 	assert.NotContains(t, body, "depends_on")
-	assert.Contains(t, body, "\n  url \"https://dl.example.com:18080/go-toolchain?arch=amd64&coding=gzip&fmt=stripped&os=linux&v=v1.2.3\", using: CompressedCurlDownloadStrategy\n")
+	assert.Contains(t, body, "\n  url \"https://dl.example.com:18080/go-toolchain?arch=amd64&coding=zstd&fmt=stripped&os=linux&v=v1.2.3\", using: CompressedCurlDownloadStrategy\n")
 
 	// The digest is the binary's own, with no archive around it.
 	assert.Contains(t, body, fmt.Sprintf(`sha256 "%x"`, sha256.Sum256([]byte("darwin-arm64"))))
@@ -363,7 +363,7 @@ func TestServeFormula_LinuxOnlyCarriesTopLevelURLAndDependsOnLinux(t *testing.T)
 
 	// The top-level (stable) url/sha256 is the canonical linux/amd64 resource
 	wantSHA, _ := payloadDigest(t, h, a)
-	wantURL := `url "https://dl.example.com/gcc?arch=amd64&coding=gzip&fmt=stripped&os=linux&v=1.0.0", using: CompressedCurlDownloadStrategy`
+	wantURL := `url "https://dl.example.com/gcc?arch=amd64&coding=zstd&fmt=stripped&os=linux&v=1.0.0", using: CompressedCurlDownloadStrategy`
 	assert.Contains(t, body, "\n  "+wantURL+"\n  sha256 \""+wantSHA+"\"\n")
 	assert.Equal(t, 2, strings.Count(body, wantURL), "top-level url plus the on_linux block")
 	assert.Equal(t, 2, strings.Count(body, fmt.Sprintf("sha256 %q", wantSHA)))
