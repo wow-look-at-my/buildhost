@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { createZstdCompress } from 'node:zlib';
-import { pack, unpack, fetchRunFile, runFilePath, RunFileRetryMs } from '../../.github/actions/lib/handoff.ts';
+import { pack, unpack, fetchRunFile, runFilePath, RunFileRetryMs, handoff } from '../../.github/actions/lib/handoff.ts';
 import { HTTPError } from '../../.github/actions/lib/download.ts';
 import { fetchCli } from '../../.github/actions/lib/cli.ts';
 import { cacheTree, restoreKeyList, restoreCache, saveCache } from '../../.github/actions/lib/cache.ts';
@@ -215,6 +215,56 @@ async function cacheSaveOfAHeldKeySendsNothing(tmp: string) {
 	assert.deepStrictEqual(asked, ['GET /api/v1/cache'], 'the save asks once and sends no body');
 }
 
+const sumOf = (b: Buffer) => createHash('sha256').update(b).digest('hex');
+
+// A server that answers a put with what `stored` says it kept of the body. A cache lookup is a miss.
+async function storingServer(stored: (body: Buffer) => { size: number; sha256: string }) {
+	return serve((req, res) => {
+		const chunks: Buffer[] = [];
+		req.on('data', (c: Buffer) => chunks.push(c));
+		req.on('end', () => {
+			const json = (status: number, obj: unknown) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(obj)); };
+			if (req.method === 'PUT') { json(201, stored(Buffer.concat(chunks))); return; }
+			json(404, { error: 'not found', scopes: ['wow-look-at-my/consumer'] });
+		});
+	});
+}
+
+const asSent = (body: Buffer) => ({ size: body.length, sha256: sumOf(body) });
+const asAnEmptyFile = () => ({ size: 0, sha256: sumOf(Buffer.alloc(0)) });
+
+// The server's answer to a send names the bytes it stored. An answer that names other bytes than the archive fails the step.
+async function sendChecksWhatTheServerStored(tmp: string) {
+	process.env.GITHUB_RUN_ID = '42';
+	const src = path.join(tmp, 'send-src');
+	fs.mkdirSync(src);
+	fs.writeFileSync(path.join(src, 'file'), 'sent');
+	for (const [stored, failure] of [[asSent, null], [asAnEmptyFile, /^send tree: the server stored other bytes than were sent/]] as const) {
+		const s = await storingServer(stored);
+		const { core, out } = stepCore();
+		await handoff(globalsOf({ core, inputs: { ...cacheInputs(s.url, {}), mode: 'send', name: 'tree', path: src } }));
+		await s.close();
+		if (!failure) { assert.deepStrictEqual(out.failed, [], 'a send the server stored as sent succeeds'); continue; }
+		assert.strictEqual(out.failed.length, 1, 'a send the server stored as an empty file fails the step');
+		assert.match(out.failed[0], failure);
+	}
+}
+
+async function cacheSaveChecksWhatTheServerStored(tmp: string) {
+	process.env.GITHUB_WORKSPACE = tmp;
+	fs.mkdirSync(path.join(tmp, 'save-src'));
+	fs.writeFileSync(path.join(tmp, 'save-src', 'file'), 'saved');
+	for (const [stored, failure] of [[asSent, null], [asAnEmptyFile, /^save k: the server stored other bytes than were sent/]] as const) {
+		const s = await storingServer(stored);
+		const { core, out } = stepCore();
+		await saveCache(globalsOf({ core, inputs: cacheInputs(s.url, { path: 'save-src', key: 'k' }) }));
+		await s.close();
+		if (!failure) { assert.deepStrictEqual(out.failed, [], 'a save the server stored as sent succeeds'); continue; }
+		assert.strictEqual(out.failed.length, 1, 'a save the server stored as an empty entry fails the step');
+		assert.match(out.failed[0], failure);
+	}
+}
+
 async function cacheInputsAreChecked(tmp: string) {
 	// The root is a host path: /w/repo resolves to D:\w\repo on Windows. The members are archive names, with / on every host.
 	const ws = path.resolve('/w/repo');
@@ -346,6 +396,8 @@ async function run() {
 	await cacheLookupFailureIsNoMiss(tmp, 404, '404 page not found');
 	await cacheLookupFailureIsNoMiss(tmp, 404, '{"error":"not found"}');
 	await cacheSaveOfAHeldKeySendsNothing(tmp);
+	await cacheSaveChecksWhatTheServerStored(tmp);
+	await sendChecksWhatTheServerStored(tmp);
 	assert.strictEqual(
 		runFilePath('toolchain-Linux', { GITHUB_REPOSITORY: 'wow-look-at-my/gosmopolitan', GITHUB_RUN_ID: '42' }),
 		'/api/v1/run-files/toolchain-Linux?repository=wow-look-at-my%2Fgosmopolitan&run_id=42');
