@@ -1,10 +1,11 @@
 name: Buildhost - Cache save
 description: >
   Saves a directory under a key for jobs of later workflow runs to restore with
-  buildhost-cache-restore. The entry belongs to the run's ref. A key is written
-  once, so a save of a key the ref holds already stores nothing. An entry no
-  restore uses for a week goes, and the least recently used go sooner when the
-  server's disk is low. The job needs id-token write.
+  buildhost-cache-restore. The entry belongs to the repository, so every branch
+  and pull request can restore it. A key is written once per repository, so a
+  save of a key the repository holds already stores nothing. An entry no restore
+  uses for a week goes, and the least recently used go sooner when the server's
+  disk is low. The job needs id-token write.
 
 inputs:
   path:

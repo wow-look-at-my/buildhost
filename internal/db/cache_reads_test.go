@@ -48,9 +48,9 @@ func TestCacheLookupAnswersWhileAWriteTransactionIsOpen(t *testing.T) {
 	t.Serial()
 	d := openTestDB(t)
 	ctx := context.Background()
-	scope := CacheScope{RepoID: "1", Ref: "refs/heads/master"}
+	repoID := "1"
 
-	stored, err := d.PutCache(ctx, scope, "deps-v1", "owner/repo", RunBlob{StorageKey: "sha", Size: 3})
+	stored, err := d.PutCache(ctx, repoID, "refs/heads/master", "deps-v1", "owner/repo", RunBlob{StorageKey: "sha", Size: 3})
 	require.NoError(t, err)
 	require.True(t, stored)
 
@@ -62,12 +62,12 @@ func TestCacheLookupAnswersWhileAWriteTransactionIsOpen(t *testing.T) {
 
 	lookup, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	match, found, err := d.FindCache(lookup, []CacheScope{scope}, "deps-v1", nil)
+	match, found, err := d.FindCache(lookup, repoID, "deps-v1", nil)
 	require.NoError(t, err, "the lookup waited for the writer connection")
 	require.True(t, found)
 	require.Equal(t, "sha", match.StorageKey)
 
-	got, found, err := d.GetCache(lookup, scope, "deps-v1")
+	got, found, err := d.GetCache(lookup, repoID, "deps-v1")
 	require.NoError(t, err, "the download read waited for the writer connection")
 	require.True(t, found)
 	require.Equal(t, int64(3), got.Size)
