@@ -64,9 +64,14 @@ func acceptsCoding(accept, name string) bool {
 
 func acceptsZstd(accept string) bool { return acceptsCoding(accept, "zstd") }
 
-// requestedCoding is the coding a download URL names with ?coding=.
+// requestedCoding is the coding a download URL names with ?coding=. A URL with
+// no such param names none, so Accept-Encoding alone picks the coding.
 func requestedCoding(r *http.Request) (coding, bool) {
-	switch c := coding(r.URL.Query().Get("coding")); c {
+	v := r.URL.Query().Get("coding")
+	if v == "" {
+		return codingIdentity, false
+	}
+	switch c := coding(v); c {
 	case codingZstd, codingBr, codingGzip, codingIdentity:
 		return c, true
 	default:
