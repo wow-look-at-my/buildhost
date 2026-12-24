@@ -5,6 +5,8 @@ name: PR preview
 on:
   push:
     branches: ['**']
+  # A push event does not always start a run for this repository, so the head is also startable by hand.
+  workflow_dispatch:
 
 concurrency:
   group: gha_${{ github.repository }}_${{ github.workflow }}_${{ github.ref != 'refs/heads/master' && github.ref || github.run_id }}
