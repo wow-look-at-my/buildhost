@@ -11,48 +11,47 @@ import (
 )
 
 const deleteCacheEntry = `-- name: DeleteCacheEntry :exec
-DELETE FROM cache_entries WHERE repo_id = ? AND ref = ? AND key = ?
+DELETE FROM cache_entries WHERE repo_id = ? AND key = ?
 `
 
 type DeleteCacheEntryParams struct {
 	RepoID string `json:"repo_id"`
-	Ref    string `json:"ref"`
 	Key    string `json:"key"`
 }
 
 func (q *Queries) DeleteCacheEntry(ctx context.Context, arg DeleteCacheEntryParams) error {
-	_, err := q.db.ExecContext(ctx, deleteCacheEntry, arg.RepoID, arg.Ref, arg.Key)
+	_, err := q.db.ExecContext(ctx, deleteCacheEntry, arg.RepoID, arg.Key)
 	return err
 }
 
 const findCacheEntryByPrefix = `-- name: FindCacheEntryByPrefix :one
-SELECT key, storage_key, size, created_at FROM cache_entries
-WHERE repo_id = ?1 AND ref = ?2
-  AND substr(key, 1, length(CAST(?3 AS TEXT))) = CAST(?3 AS TEXT)
+SELECT key, ref, storage_key, size, created_at FROM cache_entries
+WHERE repo_id = ?1
+  AND substr(key, 1, length(CAST(?2 AS TEXT))) = CAST(?2 AS TEXT)
 ORDER BY created_at DESC, key DESC
 LIMIT 1
 `
 
 type FindCacheEntryByPrefixParams struct {
 	RepoID string `json:"repo_id"`
-	Ref    string `json:"ref"`
 	Prefix string `json:"prefix"`
 }
 
 type FindCacheEntryByPrefixRow struct {
 	Key        string    `json:"key"`
+	Ref        string    `json:"ref"`
 	StorageKey string    `json:"storage_key"`
 	Size       int64     `json:"size"`
 	CreatedAt  time.Time `json:"created_at"`
 }
 
-// The newest entry of the scope whose key starts with the prefix, as a
-// restore-keys entry matches in GitHub's cache.
+// The newest entry of the repository whose key starts with the prefix.
 func (q *Queries) FindCacheEntryByPrefix(ctx context.Context, arg FindCacheEntryByPrefixParams) (FindCacheEntryByPrefixRow, error) {
-	row := q.db.QueryRowContext(ctx, findCacheEntryByPrefix, arg.RepoID, arg.Ref, arg.Prefix)
+	row := q.db.QueryRowContext(ctx, findCacheEntryByPrefix, arg.RepoID, arg.Prefix)
 	var i FindCacheEntryByPrefixRow
 	err := row.Scan(
 		&i.Key,
+		&i.Ref,
 		&i.StorageKey,
 		&i.Size,
 		&i.CreatedAt,
@@ -61,28 +60,29 @@ func (q *Queries) FindCacheEntryByPrefix(ctx context.Context, arg FindCacheEntry
 }
 
 const getCacheEntry = `-- name: GetCacheEntry :one
-SELECT key, storage_key, size, created_at FROM cache_entries
-WHERE repo_id = ? AND ref = ? AND key = ?
+SELECT key, ref, storage_key, size, created_at FROM cache_entries
+WHERE repo_id = ? AND key = ?
 `
 
 type GetCacheEntryParams struct {
 	RepoID string `json:"repo_id"`
-	Ref    string `json:"ref"`
 	Key    string `json:"key"`
 }
 
 type GetCacheEntryRow struct {
 	Key        string    `json:"key"`
+	Ref        string    `json:"ref"`
 	StorageKey string    `json:"storage_key"`
 	Size       int64     `json:"size"`
 	CreatedAt  time.Time `json:"created_at"`
 }
 
 func (q *Queries) GetCacheEntry(ctx context.Context, arg GetCacheEntryParams) (GetCacheEntryRow, error) {
-	row := q.db.QueryRowContext(ctx, getCacheEntry, arg.RepoID, arg.Ref, arg.Key)
+	row := q.db.QueryRowContext(ctx, getCacheEntry, arg.RepoID, arg.Key)
 	var i GetCacheEntryRow
 	err := row.Scan(
 		&i.Key,
+		&i.Ref,
 		&i.StorageKey,
 		&i.Size,
 		&i.CreatedAt,
@@ -93,7 +93,7 @@ func (q *Queries) GetCacheEntry(ctx context.Context, arg GetCacheEntryParams) (G
 const insertCacheEntry = `-- name: InsertCacheEntry :execrows
 INSERT INTO cache_entries (repo_id, ref, key, repo_path, storage_key, size)
 VALUES (?, ?, ?, ?, ?, ?)
-ON CONFLICT (repo_id, ref, key) DO NOTHING
+ON CONFLICT (repo_id, key) DO NOTHING
 `
 
 type InsertCacheEntryParams struct {
@@ -105,7 +105,7 @@ type InsertCacheEntryParams struct {
 	Size       int64  `json:"size"`
 }
 
-// A key in one scope is written once. A second save of it changes nothing.
+// A key is written once per repository. A second save of it changes nothing.
 func (q *Queries) InsertCacheEntry(ctx context.Context, arg InsertCacheEntryParams) (int64, error) {
 	result, err := q.db.ExecContext(ctx, insertCacheEntry,
 		arg.RepoID,
@@ -163,16 +163,15 @@ func (q *Queries) ListCacheEntries(ctx context.Context) ([]CacheEntry, error) {
 
 const markCacheEntryRead = `-- name: MarkCacheEntryRead :exec
 UPDATE cache_entries SET reads = reads + 1, used_at = datetime('now')
-WHERE repo_id = ? AND ref = ? AND key = ?
+WHERE repo_id = ? AND key = ?
 `
 
 type MarkCacheEntryReadParams struct {
 	RepoID string `json:"repo_id"`
-	Ref    string `json:"ref"`
 	Key    string `json:"key"`
 }
 
 func (q *Queries) MarkCacheEntryRead(ctx context.Context, arg MarkCacheEntryReadParams) error {
-	_, err := q.db.ExecContext(ctx, markCacheEntryRead, arg.RepoID, arg.Ref, arg.Key)
+	_, err := q.db.ExecContext(ctx, markCacheEntryRead, arg.RepoID, arg.Key)
 	return err
 }
