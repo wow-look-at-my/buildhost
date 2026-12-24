@@ -67,8 +67,6 @@ github.com/ulikunitz/xz v0.5.15/go.mod h1:nbz6k7qbPmH4IRqmfOplQw/tblSgqTqBwxkY0o
 github.com/xyproto/randomstring v1.0.5 git:fe387a090302592331fbb4090741d5f898765e38
 github.com/xyproto/randomstring v1.0.5/go.mod git:fe387a090302592331fbb4090741d5f898765e38
 github.com/yaml/go-yaml/v3 v3.0.4/go.mod h1:DhzuOOF2ATzADvBadXxruRBLzYTpT36CKvDb3+aBEFg=
-github.com/yaml/go-yaml/v3 v3.0.5 git:e16c7af9361b241fa02d91582fb59ce4954d8afc
-github.com/yaml/go-yaml/v3 v3.0.5/go.mod git:e16c7af9361b241fa02d91582fb59ce4954d8afc
 gitlab.com/cznic/cc/v4 v4.28.2 h1:8MFoFUhhT3wYoDjNtIkwvVRLwnn+oEZ0vyGOBCoyaLc=
 gitlab.com/cznic/cc/v4 v4.28.2/go.mod h1:OnovgIhbbMXMu1aISnJ0wvVD1KnW+cAUJkIrAWh+kVI=
 gitlab.com/cznic/fileutil v1.4.0 h1:HFCZqNRmj8BajA9lu9LSdlzChhcv05254uqguAyRf0I=
@@ -123,6 +121,9 @@ go.opentelemetry.io/proto/otlp v1.11.0 h1:5rrYs0Ykyj50sdU/JU0x8etU+LubXWb+gED6Tb
 go.opentelemetry.io/proto/otlp v1.11.0/go.mod h1:SmVizdCOAm3XBtG1g1NnOdhW6jtddT72hLMhv8VwA8E=
 go.uber.org/goleak v1.3.0 h1:2K3zAYmnTNqV73imy9J1T3WC+gmCePx2hEGkimedGto=
 go.uber.org/goleak v1.3.0/go.mod h1:CoHD4mav9JJNrW/WLlf7HGZPjdw8EucARQHekz1X6bE=
+go.yaml.in/yaml/v3 v3.0.5 git:e16c7af9361b241fa02d91582fb59ce4954d8afc
+go.yaml.in/yaml/v3 v3.0.5 h1:N6y/pJk8buWs9NY5ERU2HSMfm+IuD/OtfdAnq6kESPw=
+go.yaml.in/yaml/v3 v3.0.5/go.mod h1:HVTZu1O7/Vkt2N+BFy8Zza+lnLsABggaTM2ZpNIGuKg=
 golang.org/x/crypto v0.55.0 h1:+KWHjbgOaAQ66dh/YlkZKHlz9ZUlq61AFirAR9ntP8M=
 golang.org/x/crypto v0.55.0/go.mod h1:uq0V9dE/fzQuJtbnL+2EhWOE63vo164FY8xqEnV9xis=
 golang.org/x/mod v0.40.0 h1:hUv+3cXcdRHz08UmSiOob7sadHig73uo5bkXxQ/tvUs=
