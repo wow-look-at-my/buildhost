@@ -68,7 +68,9 @@ Server-info IS read once per publish, for `max_direct_upload_bytes`. That value 
 
 `buildhost-publish` sends its bodies through this module. Every other publish composite drives the CLI, which chunks already. The engine has the same shape as `internal/uploadclient`. It reads `max_direct_upload_bytes` once. It then decides direct or chunked from the file's size, BEFORE anything is sent.
 
-A body past the limit creates a session. The engine appends chunks of 64 MiB. Each append resumes from the size the server reports. A 404 for the session, at a chunk or at the finalize, means the server restarted and lost it. The engine and `internal/uploadclient` then send the body again in a new session, and say so. The finalize request is the artifact endpoint the publish asked for, sent empty with `?upload_session=` and `?upload_sha256=`.
+A body past the limit creates a session. The engine appends chunks of 64 MiB. Each append resumes from the size the server reports. A 404 for the session, at a chunk or at the finalize, means the server restarted and lost it. The engine and `internal/uploadclient` then send the body again in a new session, and say so. At the finalize, the engine first sends a hash reference for the same bytes.
+
+A finalize whose answer did not arrive stored them. The endpoint then answers with what it holds. The finalize request is the artifact endpoint the publish asked for, sent empty with `?upload_session=` and `?upload_sha256=`.
 
 A refused finalize deletes the session, rather than leaving it for the sweeper.
 

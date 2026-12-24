@@ -129,5 +129,15 @@ export async function packAndUpload(
 	g: ActionGlobals, server: string, token: string, dir: string, members: string[], archive: string, urlPath: string,
 ): Promise<import('./client').Response> {
 	await pack(dir, archive, members, server);
-	return uploadFile(g.core, server, token, urlPath, archive);
+	const sha256 = await fileSHA256(archive);
+	const resp = await uploadFile(g.core, server, token, urlPath, archive, {}, undefined, sha256);
+	if (resp.status === 201) checkStored(resp.text, statSync(archive).size, sha256);
+	return resp;
+}
+
+export function checkStored(answer: string, size: number, sha256: string): void {
+	let stored: { size?: unknown; sha256?: unknown } | null = null;
+	try { stored = JSON.parse(answer); } catch { /* An answer that is no JSON names no bytes. */ }
+	if (stored?.size === size && stored.sha256 === sha256) return;
+	throw new Error(`the server stored other bytes than were sent: it answered ${answer}, and the archive is ${size} bytes with sha256 ${sha256}`);
 }
