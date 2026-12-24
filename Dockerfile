@@ -29,13 +29,18 @@ FROM alpine:3.20 AS upx
 ARG TARGETARCH
 ARG UPX_VERSION=5.2.1
 RUN apk add --no-cache curl xz
+# The tarball comes from GitHub's release CDN, which sometimes answers a request
+# with a transient error rather than the file (CI saw curl report "error: 618").
+# Retry like scripts/fetch-cacerts.sh does, rather than fail on the first answer.
 RUN set -eux; \
     case "$TARGETARCH" in \
       amd64) digest=402162aad30af47e60dbd767fb2e64ca394ace9727ba1f40283641f1d1b91657 ;; \
       arm64) digest=a72d112c5970a904a31da0b9c84f919bc16b9a311787c12245508544a78c7d36 ;; \
       *) echo "no UPX build for TARGETARCH=$TARGETARCH" >&2; exit 1 ;; \
     esac; \
-    curl -fsSL --proto '=https' --tlsv1.2 -o /tmp/upx.tar.xz \
+    curl -fsSL --proto '=https' --tlsv1.2 \
+      --retry 8 --retry-delay 5 --retry-max-time 180 --retry-all-errors \
+      -o /tmp/upx.tar.xz \
       "https://github.com/upx/upx/releases/download/v${UPX_VERSION}/upx-${UPX_VERSION}-${TARGETARCH}_linux.tar.xz"; \
     echo "$digest  /tmp/upx.tar.xz" | sha256sum -c -; \
     tar -xJf /tmp/upx.tar.xz -C /opt; \
