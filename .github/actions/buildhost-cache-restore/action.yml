@@ -2,9 +2,9 @@ name: Buildhost - Cache restore
 description: >
   Restores a directory a job of an earlier workflow run saved with
   buildhost-cache-save. It reads the exact key first, then each restore key as
-  a prefix, newest first. It searches the run's own ref, then the default
-  branch, as GitHub's cache does. A miss leaves path as it is and sets
-  cache-hit to false. The job needs id-token write.
+  a prefix, newest first, over every entry of the repository from any branch or
+  pull request. A miss leaves path as it is and sets cache-hit to false. The job
+  needs id-token write.
 
 inputs:
   path:
