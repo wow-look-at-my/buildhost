@@ -218,7 +218,7 @@ func (h *staticHandler) Serve(w http.ResponseWriter, r *http.Request) {
 	// does not stop a client replaying the identity tag onto a gzip response.
 	if n, ok := f.(negotiatedFmt); ok {
 		w.Header().Set("Vary", "Accept-Encoding")
-		etag = rawETag(sctx, Negotiate(r.Header.Get("Accept-Encoding")), n.variant(r))
+		etag = rawETag(sctx, responseCoding(r), n.variant(r))
 	}
 	if match := r.Header.Get("If-None-Match"); match == etag {
 		w.WriteHeader(http.StatusNotModified)
