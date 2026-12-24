@@ -5,6 +5,7 @@ package static
 import (
 	"fmt"
 	"io"
+	"net/http"
 	"strconv"
 	"strings"
 
@@ -62,6 +63,43 @@ func acceptsCoding(accept, name string) bool {
 }
 
 func acceptsZstd(accept string) bool { return acceptsCoding(accept, "zstd") }
+
+// requestedCoding is the coding a download URL names with ?coding=. A URL with
+// no such param names none, so Accept-Encoding alone picks the coding.
+func requestedCoding(r *http.Request) (coding, bool) {
+	v := r.URL.Query().Get("coding")
+	if v == "" {
+		return codingIdentity, false
+	}
+	switch c := coding(v); c {
+	case codingZstd, codingBr, codingGzip, codingIdentity:
+		return c, true
+	default:
+		return codingIdentity, false
+	}
+}
+
+// responseCoding is the coding of a response: the one the URL names when the
+// client accepts it, and otherwise the one Accept-Encoding negotiates.
+func responseCoding(r *http.Request) coding {
+	if c, ok := requestedCoding(r); ok {
+		if c == codingIdentity || acceptsCoding(r.Header.Get("Accept-Encoding"), string(c)) {
+			return c
+		}
+	}
+	return Negotiate(r.Header.Get("Accept-Encoding"))
+}
+
+// noStoreUncodedFallback keeps a client that cannot take a URL's named coding
+// from caching the uncoded bytes for that URL.
+func noStoreUncodedFallback(w http.ResponseWriter, r *http.Request, enc coding) {
+	if enc != codingIdentity {
+		return
+	}
+	if _, named := requestedCoding(r); named {
+		w.Header().Set("Cache-Control", "no-store")
+	}
+}
 
 // compress copies src to dst under the chosen coding. A copy that fails does
 // not close the stream, so the client cannot read a short body as complete.

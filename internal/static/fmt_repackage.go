@@ -53,7 +53,11 @@ func (f *repackageFmt) Serve(w http.ResponseWriter, r *http.Request, ctx ServeCo
 		TmpDir:  ctx.TmpDir,
 		BaseURL: ctx.BaseURL,
 		DownloadURL: func(name, version string, os db.OS, arch db.Arch, format string) string {
-			return URL(ctx.StaticURL, For(name).WithVersion(version).WithOS(os).WithArch(arch).WithFmt(format))
+			p := For(name).WithVersion(version).WithOS(os).WithArch(arch).WithFmt(format)
+			if format == repackage.PayloadFormat {
+				p = p.WithCoding(repackage.BrewDownloadCoding)
+			}
+			return URL(ctx.StaticURL, p)
 		},
 	})
 	if err != nil {

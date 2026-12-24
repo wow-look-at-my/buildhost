@@ -55,6 +55,7 @@ type Params struct {
 	OS      db.OS
 	Arch    db.Arch
 	Fmt     string
+	Coding  string
 	Debug   bool
 	// Token, when set, is a signed temporary download token (see
 	Token string
@@ -69,6 +70,7 @@ func (p Params) WithVersion(v string) Params { p.Version = v; return p }
 func (p Params) WithOS(os db.OS) Params      { p.OS = os; return p }
 func (p Params) WithArch(a db.Arch) Params   { p.Arch = a; return p }
 func (p Params) WithFmt(f string) Params     { p.Fmt = f; return p }
+func (p Params) WithCoding(c string) Params  { p.Coding = c; return p }
 func (p Params) WithDebug(d bool) Params     { p.Debug = d; return p }
 func (p Params) WithToken(t string) Params   { p.Token = t; return p }
 
@@ -102,6 +104,9 @@ func (p Params) values() url.Values {
 	if p.Fmt != "" {
 		q.Set("fmt", p.Fmt)
 	}
+	if p.Coding != "" {
+		q.Set("coding", p.Coding)
+	}
 	if p.Project != "" {
 		q.Set("project", p.Project)
 	}
@@ -127,7 +132,7 @@ func (p Params) values() url.Values {
 }
 
 var knownParams = set.Of(
-	"arch", "debug", "fmt",
+	"arch", "coding", "debug", "fmt",
 	"project", "os", "v", "token",
 	"mirror", "sha256", "name",
 )

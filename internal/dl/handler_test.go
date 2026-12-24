@@ -233,3 +233,22 @@ func TestDownload_FormatNotAvailable(t *testing.T) {
 	assert.Equal(t, "1.0.0", q.Get("v"))
 	assert.Equal(t, "nonexistent", q.Get("fmt"))
 }
+
+func TestDownload_ForwardsCoding(t *testing.T) {
+	t.Serial()
+	h, d, store := setupTest(t)
+	proj := seedProject(t, d, "myapp", false)
+	rel := seedRelease(t, d, proj.ID, "1.0.0", "main", true)
+	seedArtifact(t, d, store, rel.ID, "linux", "amd64", "binary-content")
+
+	req := makeRequest("myapp", url.Values{
+		"v": {"1.0.0"}, "os": {"linux"}, "arch": {"amd64"}, "fmt": {"stripped"}, "coding": {"gzip"},
+	})
+	req = withRoute(req, proj, route{project: "myapp"})
+	rec := httptest.NewRecorder()
+	h.Download(rec, req)
+
+	q := requireRedirect(t, rec)
+	assert.Equal(t, "stripped", q.Get("fmt"))
+	assert.Equal(t, "gzip", q.Get("coding"))
+}
