@@ -112,7 +112,7 @@ A Cosmopolitan APE binary such as go-toolchain was therefore installed `0444`. N
 
 ## The download is the binary, compressed in transit
 
-A formula `url` is `dl.{domain}/{project}?arch=&fmt=stripped&os=&v=`. It serves the binary itself. No archive wraps it, so brew has nothing to extract. The `sha256` is the checksum of that binary. `docs/http/static-endpoint.md` describes the `stripped` format.
+A formula `url` is `dl.{domain}/{project}?arch=&coding=gzip&fmt=stripped&os=&v=`. It serves the binary itself. No archive wraps it, so brew has nothing to extract. The `sha256` is the checksum of that binary. `coding=gzip` pins the CDN's cached object for the URL to the coding every curl decodes. `docs/http/static-endpoint.md` describes the `stripped` format.
 
 The compression is standard HTTP content coding. The client names what it accepts in `Accept-Encoding`. The server answers with a `Content-Encoding` that the client named, or with the plain bytes. Every answer decodes to the same bytes. Any HTTP client can use the URL:
 

@@ -18,6 +18,11 @@ import (
 
 func (f *rawFixture) getStripped(t *testing.T, shaper *Shaper, accept string) *httptest.ResponseRecorder {
 	t.Helper()
+	return f.getStrippedQuery(t, shaper, "fmt=stripped", accept)
+}
+
+func (f *rawFixture) getStrippedQuery(t *testing.T, shaper *Shaper, rawQuery, accept string) *httptest.ResponseRecorder {
+	t.Helper()
 	ctx := ServeContext{
 		Project:  db.Project{Name: "ns/fixture"},
 		Artifact: f.artifact,
@@ -25,7 +30,7 @@ func (f *rawFixture) getStripped(t *testing.T, shaper *Shaper, accept string) *h
 		TmpDir:   f.tmp,
 		Shaper:   shaper,
 	}
-	req := httptest.NewRequest("GET", "/file?fmt=stripped", nil)
+	req := httptest.NewRequest("GET", "/file?"+rawQuery, nil)
 	if accept != "" {
 		req.Header.Set("Accept-Encoding", accept)
 	}
@@ -124,6 +129,35 @@ func TestStrippedPassesAPlainUploadThrough(t *testing.T) {
 	gz := f.getStripped(t, sh, "gzip")
 	assert.Equal(t, "gzip", gz.Header().Get("Content-Encoding"))
 	assert.Equal(t, upload, decodeGzip(t, gz.Body.Bytes()))
+}
+
+// A URL that names a coding answers with that coding even when the client
+// accepts another, so the CDN's one object. This is for the URL is fixed.
+func TestStrippedNamedCodingWins(t *testing.T) {
+	t.Serial()
+	f := newRawFixture(t, buildELFFixture(t))
+	sh := newTestShaper(t)
+	want := f.packageBytes(t)
+
+	gz := f.getStrippedQuery(t, sh, "coding=gzip&fmt=stripped", "zstd, gzip")
+	assert.Equal(t, "gzip", gz.Header().Get("Content-Encoding"))
+	assert.Equal(t, want, decodeGzip(t, gz.Body.Bytes()))
+
+	zs := f.getStrippedQuery(t, sh, "coding=zstd&fmt=stripped", "gzip, zstd")
+	assert.Equal(t, "zstd", zs.Header().Get("Content-Encoding"))
+	assert.Equal(t, want, decodeZstd(t, zs.Body.Bytes()))
+}
+
+// A client that cannot take the URL's named coding gets the uncoded bytes,
+// and no shared cache may keep them for that URL.
+func TestStrippedNamedCodingUncodedFallbackIsNotCached(t *testing.T) {
+	t.Serial()
+	f := newRawFixture(t, buildELFFixture(t))
+	sh := newTestShaper(t)
+
+	rec := f.getStrippedQuery(t, sh, "coding=gzip&fmt=stripped", "identity")
+	assert.Empty(t, rec.Header().Get("Content-Encoding"))
+	assert.Equal(t, "no-store", rec.Header().Get("Cache-Control"))
 }
 
 // The entity tag names the coding, so a tag of one coding never answers

@@ -180,6 +180,9 @@ func (h *Handler) Download(w http.ResponseWriter, r *http.Request) {
 	}
 
 	p := static.For(project.Name).WithVersion(resolvedVersion).WithOS(db.OS(osStr)).WithArch(db.Arch(archStr)).WithFmt(fmtStr)
+	if c := q.Get("coding"); c != "" {
+		p = p.WithCoding(c)
+	}
 	if q.Get("debug") == "1" {
 		p = p.WithDebug(true)
 	}

@@ -20,6 +20,8 @@ The `raw` format serves the stored zstd blob **as it is**, with `Content-Encodin
 
 The `raw` format negotiates the response coding from `Accept-Encoding` alone (`internal/static/encoding.go`). The order is zstd, then brotli, then gzip, then identity. An encoding the client did not name is never chosen. A `q=0` entry is not an offer.
 
+A `coding` query param pins a URL's coding. The server answers with that coding when the client accepts it and negotiates otherwise. An uncoded fallback for a URL that names a coding carries `Cache-Control: no-store` so no cache keeps it. The CDN keeps one object per URL. The CDN cannot recompress it for a client, so a URL whose object must stay compressed for every client names `coding=gzip`. Homebrew formula URLs do.
+
 **Every coding of one URL decodes to the same bytes.** The CDN in front of the server keeps one object for a URL and serves it to every client, whatever `Vary` says. A coding that decoded to other bytes will let the first client at each edge choose what everyone there receives.
 
 The payload of an ELF is the stripped, packed binary. Each coding wraps that payload, zstd included. The payload of any other upload, an APE included, is the upload itself. Only that one passes the stored zstd stream through `storage.CompressedGetter`, with no work and a known length. A blob the store keeps uncompressed has no stream to pass, so its zstd variant is compressed like a brotli one.
