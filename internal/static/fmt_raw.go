@@ -70,7 +70,8 @@ func (f *rawFmt) Serve(w http.ResponseWriter, r *http.Request, ctx ServeContext)
 		w.Header().Set("X-Debug-Symbols", "unavailable")
 	}
 
-	enc := Negotiate(r.Header.Get("Accept-Encoding"))
+	enc := responseCoding(r)
+	noStoreUncodedFallback(w, r, enc)
 
 	// debug=1 is the upload, byte for byte. It is never recompressed.
 	if debug {

@@ -111,6 +111,9 @@ func (g *Generator) generate(ctx context.Context, format Format, project db.Proj
 			if format != "" && format != "raw" {
 				q.Set("fmt", format)
 			}
+			if format == PayloadFormat {
+				q.Set("coding", BrewDownloadCoding)
+			}
 			return dlBase + "/" + name + "?" + q.Encode()
 		},
 	})

@@ -95,3 +95,5 @@ replace modernc.org/sqlite v1.50.1 => gitlab.com/cznic/sqlite v1.50.1
 replace modernc.org/strutil v1.2.1 => gitlab.com/cznic/strutil v1.2.1
 
 replace modernc.org/token v1.1.0 => gitlab.com/cznic/token v1.1.0
+
+godebug requires-go-toolchain=1 // upstream go cannot build this module: run go-toolchain

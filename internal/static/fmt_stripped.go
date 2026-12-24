@@ -32,7 +32,8 @@ func (f *strippedFmt) Serve(w http.ResponseWriter, r *http.Request, ctx ServeCon
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", ctx.Project.Name))
 
-	enc := Negotiate(r.Header.Get("Accept-Encoding"))
+	enc := responseCoding(r)
+	noStoreUncodedFallback(w, r, enc)
 	key := recompress.Key(ctx.Artifact.StorageKey, strippedTransform, string(enc), false)
 	if enc != codingIdentity && serveCached(w, ctx, ctx.Shaper, key, enc, variantStripped) {
 		return nil
