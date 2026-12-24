@@ -66,7 +66,10 @@ require (
 
 replace gonum.org/v1/gonum v0.17.0 => github.com/gonum/gonum v0.17.0
 
-replace go.yaml.in/yaml/v3 v3.0.4 => github.com/yaml/go-yaml/v3 v3.0.4
+replace (
+	go.yaml.in/yaml/v3 v3.0.4 => github.com/yaml/go-yaml/v3 v3.0.4
+	go.yaml.in/yaml/v3 v3.0.5 => github.com/yaml/go-yaml/v3 v3.0.5
+)
 
 replace modernc.org/cc/v4 v4.28.2 => gitlab.com/cznic/cc/v4 v4.28.2
 
